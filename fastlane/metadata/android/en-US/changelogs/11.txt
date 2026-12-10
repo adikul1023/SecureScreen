@@ -1,0 +1,5 @@
+Only prompt for Overlay permission when Watermark is enabled in Settings.
+Switch ForegroundService to specialUse and event-driven accessibility enforcement.
+Keep persistent notification active when protection is paused unless Stop Service is tapped.
+Add ApplicationExitInfo exit diagnostics, persisted heartbeat checks, and WorkManager alerts.
+Add OEM battery / Sleeping Apps setup guidance and opt-in WRITE_SECURE_SETTINGS auto re-enable.

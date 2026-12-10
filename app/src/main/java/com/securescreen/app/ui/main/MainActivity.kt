@@ -16,10 +16,13 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.chip.Chip
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.OemBatteryOptimizationHelper
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.UpdateNotificationManager
+import com.securescreen.app.data.log.ProcessDiagnosticsTracker
 import com.securescreen.app.databinding.ActivityMainBinding
 import com.securescreen.app.service.AccessibilityStatus
 import com.securescreen.app.service.ForegroundService
@@ -76,7 +79,9 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         repository = AppRepository(applicationContext)
+        ProcessDiagnosticsTracker.collectAndLogHistoricalProcessExits(this)
         UpdateNotificationManager.check(this)
+        maybeShowFirstRunBatteryPrompt()
         binding.topAppBar.inflateMenu(R.menu.menu_main)
         setupTopBar()
         setupClicks()
@@ -372,7 +377,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (repository.isWatermarkEnabled() && !PermissionUtils.canDrawOverlays(this)) {
+        if (PermissionUtils.isOverlayPermissionRequired(repository.isWatermarkEnabled()) &&
+            !PermissionUtils.canDrawOverlays(this)
+        ) {
             Toast.makeText(this, R.string.overlay_permission_required, Toast.LENGTH_LONG).show()
             startActivity(
                 Intent(
@@ -420,5 +427,28 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, R.string.exact_alarm_permission_required, Toast.LENGTH_LONG).show()
         startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
         return false
+    }
+
+    private fun maybeShowFirstRunBatteryPrompt() {
+        if (repository.isBatteryPromptDismissed()) return
+        val guidance = OemBatteryOptimizationHelper.getGuidance()
+        val needsPrompt = !PermissionUtils.isIgnoringBatteryOptimizations(this) ||
+            guidance.requiresExtraOemSteps
+        if (!needsPrompt) return
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(guidance.title)
+            .setMessage(guidance.instructions)
+            .setPositiveButton(R.string.battery_oem_dialog_positive) { _, _ ->
+                repository.setBatteryPromptDismissed(true)
+                OemBatteryOptimizationHelper.openSettingsBestEffort(this)
+            }
+            .setNegativeButton(R.string.battery_oem_dialog_dismiss) { _, _ ->
+                repository.setBatteryPromptDismissed(true)
+            }
+            .setOnCancelListener {
+                repository.setBatteryPromptDismissed(true)
+            }
+            .show()
     }
 }

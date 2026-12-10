@@ -104,6 +104,12 @@ object DiagnosticReportGenerator {
         }.getOrDefault("UNKNOWN")
         val notificationGranted = runCatching { PermissionUtils.hasNotificationPermission(appContext) }.getOrDefault(false)
         val batteryIgnored = runCatching { PermissionUtils.isIgnoringBatteryOptimizations(appContext) }.getOrDefault(false)
+        val writeSecureGranted = runCatching { PermissionUtils.hasWriteSecureSettingsPermission(appContext) }.getOrDefault(false)
+        val autoReenableEnabled = repository?.isAutoReenableAccessibilityEnabled() ?: false
+        val alertDebounceSec = repository?.getAlertDebounceSeconds() ?: 5
+        val userStoppedService = repository?.isUserStoppedService() ?: false
+        val persistedHeartbeat = runCatching { ProcessDiagnosticsTracker.readPersistedHeartbeat(appContext) }.getOrNull()
+        val recentExits = runCatching { ProcessDiagnosticsTracker.getRecentExitsSummary(appContext) }.getOrDefault(emptyList())
         val exactAlarmAllowed = runCatching {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 true
@@ -145,6 +151,15 @@ object DiagnosticReportGenerator {
         sb.appendLine("Protection Mode: ${if (aggressiveMode) "System-Wide" else "App-Specific ($protectedCount apps protected)"}")
         sb.appendLine("Watermark Overlay: ${if (watermarkEnabled) "Enabled ($watermarkOpacity%)" else "Disabled"}")
         sb.appendLine("Auto-Start on Boot: $autoStartBoot")
+        sb.appendLine("User Stopped Service Explicitly: $userStoppedService")
+        sb.appendLine("Auto Re-Enable Accessibility: ${if (autoReenableEnabled) "Enabled" else "Disabled"}")
+        sb.appendLine("Interruption Alert Debounce: ${alertDebounceSec}s")
+        if (persistedHeartbeat != null) {
+            val hbTime = DATE_FORMAT.format(Date(persistedHeartbeat.lastHeartbeatWallTimeMs))
+            sb.appendLine("Last Persisted Heartbeat: $hbTime (wasEnabled=${persistedHeartbeat.protectionWasEnabled}, state=${persistedHeartbeat.lastRuntimeState})")
+        } else {
+            sb.appendLine("Last Persisted Heartbeat: None recorded")
+        }
         sb.appendLine()
         sb.appendLine("------------------- PERMISSIONS STATUS -------------------------")
         sb.appendLine("Usage Access:              ${if (usageGranted) "GRANTED" else "REVOKED / MISSING"}")
@@ -154,6 +169,16 @@ object DiagnosticReportGenerator {
         sb.appendLine("Notification Permission:   ${if (notificationGranted) "GRANTED" else "NOT GRANTED"}")
         sb.appendLine("Battery Optimization:      ${if (batteryIgnored) "EXEMPTED (Ignored)" else "RESTRICTED"}")
         sb.appendLine("Exact Alarm Permission:    ${if (exactAlarmAllowed) "ALLOWED" else "RESTRICTED"}")
+        sb.appendLine("WRITE_SECURE_SETTINGS:     ${if (writeSecureGranted) "GRANTED (ADB/Shizuku)" else "NOT GRANTED"}")
+        sb.appendLine()
+        sb.appendLine("-------------- OS EXIT REASONS (ApplicationExitInfo) -----------")
+        if (recentExits.isEmpty()) {
+            sb.appendLine("No recent OS exit reasons recorded.")
+        } else {
+            for (exitLine in recentExits) {
+                sb.appendLine("  - $exitLine")
+            }
+        }
         sb.appendLine()
         sb.appendLine("------------------- EVENT TIMELINE SUMMARY ---------------------")
         sb.appendLine("Total Events in Log: ${events.size}")

@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -17,13 +18,17 @@ internal interface OverlayWindowBackend {
     fun addView(view: View, params: WindowManager.LayoutParams, onDetached: () -> Unit): Boolean
     fun removeView(view: View)
     fun isViewAttached(view: View): Boolean
+    fun isViewHealthyForDisplay(view: View, requireSecureFlag: Boolean): Boolean = isViewAttached(view)
     fun createView(): View
     fun applyMode(view: View, mode: SecureOverlayManager.Mode)
 }
 
 class SecureOverlayManager internal constructor(
     private val windowTypeOverride: Int?,
-    private val backend: OverlayWindowBackend
+    private val backend: OverlayWindowBackend,
+    private val elapsedRealtimeProvider: () -> Long = {
+        runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+    }
 ) {
 
     constructor(
@@ -42,6 +47,7 @@ class SecureOverlayManager internal constructor(
     private var secureOverlayView: View? = null
     private var currentMode: Mode? = null
     private var pendingAttach = false
+    private var pendingAttachSinceElapsedMs = 0L
     private var cleanedUp = false
 
     fun show(mode: Mode): Boolean {
@@ -55,18 +61,32 @@ class SecureOverlayManager internal constructor(
 
         val existingView = secureOverlayView
         if (existingView != null) {
-            if (pendingAttach || backend.isViewAttached(existingView)) {
+            val attached = backend.isViewAttached(existingView)
+            if (attached) {
+                pendingAttach = false
+            }
+            val pendingStillValid = pendingAttach && !hasPendingAttachTimedOut()
+            val attachedAndHealthy = attached &&
+                backend.isViewHealthyForDisplay(existingView, requireSecureFlag = true)
+
+            if (pendingStillValid || attachedAndHealthy) {
                 if (currentMode != mode) {
                     backend.applyMode(existingView, mode)
                     currentMode = mode
                 }
                 return true
             } else {
-                // View was detached externally (e.g. window token lost); clear stale reference first.
+                // View was detached externally, pending attach timed out, or window integrity degraded.
+                if (pendingAttach && !attached) {
+                    Log.w(TAG, "Pending secure overlay attach timed out; rebuilding overlay view")
+                } else {
+                    Log.w(TAG, "Existing secure overlay view failed integrity check; rebuilding overlay view")
+                }
                 runCatching { backend.removeView(existingView) }
                 secureOverlayView = null
                 currentMode = null
                 pendingAttach = false
+                pendingAttachSinceElapsedMs = 0L
             }
         }
 
@@ -102,8 +122,10 @@ class SecureOverlayManager internal constructor(
         }
 
         pendingAttach = true
+        pendingAttachSinceElapsedMs = elapsedRealtimeProvider()
         val added = backend.addView(view, params) {
             pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
             if (secureOverlayView === view) {
                 secureOverlayView = null
                 currentMode = null
@@ -111,6 +133,7 @@ class SecureOverlayManager internal constructor(
         }
         if (!added) {
             pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
             secureOverlayView = null
             currentMode = null
             return false
@@ -118,6 +141,7 @@ class SecureOverlayManager internal constructor(
 
         if (backend.isViewAttached(view)) {
             pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
         }
         secureOverlayView = view
         backend.applyMode(view, mode)
@@ -132,6 +156,7 @@ class SecureOverlayManager internal constructor(
         }
 
         pendingAttach = false
+        pendingAttachSinceElapsedMs = 0L
         val view = secureOverlayView
         if (view == null) {
             currentMode = null
@@ -144,6 +169,7 @@ class SecureOverlayManager internal constructor(
             secureOverlayView = null
             currentMode = null
             pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
         }
     }
 
@@ -158,7 +184,29 @@ class SecureOverlayManager internal constructor(
 
     fun isShowing(): Boolean {
         val view = secureOverlayView ?: return false
-        return pendingAttach || backend.isViewAttached(view)
+        if (backend.isViewAttached(view)) {
+            pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
+            return true
+        }
+        return pendingAttach && !hasPendingAttachTimedOut()
+    }
+
+    fun isOverlayHealthy(expectedMode: Mode? = currentMode): Boolean {
+        val view = secureOverlayView ?: return false
+        if (expectedMode != null && currentMode != expectedMode) return false
+        if (backend.isViewAttached(view)) {
+            pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
+            return backend.isViewHealthyForDisplay(view, requireSecureFlag = true)
+        }
+        return pendingAttach && !hasPendingAttachTimedOut()
+    }
+
+    private fun hasPendingAttachTimedOut(): Boolean {
+        if (!pendingAttach) return false
+        val elapsed = elapsedRealtimeProvider() - pendingAttachSinceElapsedMs
+        return elapsed >= PENDING_ATTACH_TIMEOUT_MS
     }
 
     fun getCurrentMode(): Mode? = currentMode
@@ -211,6 +259,17 @@ class SecureOverlayManager internal constructor(
 
         override fun isViewAttached(view: View): Boolean = view.isAttachedToWindow
 
+        override fun isViewHealthyForDisplay(view: View, requireSecureFlag: Boolean): Boolean {
+            if (!view.isAttachedToWindow) return false
+            if (view.visibility != View.VISIBLE || view.windowVisibility != View.VISIBLE) return false
+            if (view.isLaidOut && (view.width <= 0 || view.height <= 0)) return false
+            if (requireSecureFlag) {
+                val flags = (view.layoutParams as? WindowManager.LayoutParams)?.flags ?: 0
+                if ((flags and WindowManager.LayoutParams.FLAG_SECURE) == 0) return false
+            }
+            return true
+        }
+
         override fun createView(): View {
             return View(context).apply {
                 isClickable = false
@@ -237,6 +296,7 @@ class SecureOverlayManager internal constructor(
 
     companion object {
         private const val TAG = "SecureOverlayManager"
+        internal const val PENDING_ATTACH_TIMEOUT_MS = 1_500L
 
         @Suppress("DEPRECATION")
         internal const val SECURE_OVERLAY_WINDOW_FLAGS =

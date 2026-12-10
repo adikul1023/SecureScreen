@@ -5,12 +5,18 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.provider.Settings
+import android.view.View
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.OemBatteryOptimizationHelper
 import com.securescreen.app.data.PermissionUtils
+import com.securescreen.app.data.log.DiagnosticReportGenerator
+import com.securescreen.app.data.log.ProcessDiagnosticsTracker
+import com.securescreen.app.data.log.SecurityLogDatabaseHelper
 import com.securescreen.app.databinding.ActivitySettingsBinding
 import com.google.android.material.slider.Slider
 import androidx.appcompat.app.AppCompatDelegate
@@ -25,6 +31,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
     private lateinit var repository: AppRepository
+    private var pendingEnableWatermarkAfterOverlayPermission = false
+    private var isUpdatingWatermarkSwitch = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,22 +48,30 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val overlayGranted = PermissionUtils.canDrawOverlays(this)
-        if (!overlayGranted && repository.isWatermarkEnabled()) {
+        if (pendingEnableWatermarkAfterOverlayPermission) {
+            pendingEnableWatermarkAfterOverlayPermission = false
+            repository.setWatermarkEnabled(overlayGranted)
+            setWatermarkSwitchChecked(overlayGranted)
+        } else if (!overlayGranted && repository.isWatermarkEnabled()) {
             repository.setWatermarkEnabled(false)
-            binding.watermarkSwitch.isChecked = false
+            setWatermarkSwitchChecked(false)
+        } else {
+            setWatermarkSwitchChecked(repository.isWatermarkEnabled())
         }
         updateOverlayPermissionState()
+        updateReliabilityControlsState()
         checkForUpdates()
     }
 
     private fun setupViews() {
-        binding.watermarkSwitch.isChecked = repository.isWatermarkEnabled()
+        setWatermarkSwitchChecked(repository.isWatermarkEnabled())
 
         val opacity = repository.getWatermarkOpacityPercent().toFloat()
         binding.opacitySlider.value = opacity
         binding.opacityValue.text = getString(R.string.opacity_value, opacity.toInt())
 
         updateOverlayPermissionState()
+        updateReliabilityControlsState()
         binding.versionValue.text = getVersionText()
 
         val currentLocales = AppCompatDelegate.getApplicationLocales()
@@ -92,12 +108,16 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.watermarkSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingWatermarkSwitch) return@setOnCheckedChangeListener
             if (isChecked && !PermissionUtils.canDrawOverlays(this)) {
+                pendingEnableWatermarkAfterOverlayPermission = true
+                Toast.makeText(this, R.string.overlay_permission_required, Toast.LENGTH_LONG).show()
+                setWatermarkSwitchChecked(false)
                 openOverlayPermissionScreen()
-                binding.watermarkSwitch.isChecked = false
                 return@setOnCheckedChangeListener
             }
             repository.setWatermarkEnabled(isChecked)
+            updateOverlayPermissionState()
         }
 
         binding.opacitySlider.addOnChangeListener(
@@ -110,6 +130,30 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.grantOverlayPermissionButton.setOnClickListener {
             openOverlayPermissionScreen()
+        }
+
+        binding.alertDebounceSlider.addOnChangeListener(
+            Slider.OnChangeListener { _, value, _ ->
+                val sec = value.toInt()
+                repository.setAlertDebounceSeconds(sec)
+                updateAlertDebounceLabel(sec)
+            }
+        )
+
+        binding.autoReenableSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked && !PermissionUtils.hasWriteSecureSettingsPermission(this)) {
+                Toast.makeText(this, R.string.auto_reenable_permission_missing, Toast.LENGTH_LONG).show()
+            }
+            repository.setAutoReenableAccessibilityEnabled(isChecked)
+            updateReliabilityControlsState()
+        }
+
+        binding.oemBatteryGuideButton.setOnClickListener {
+            showOemBatteryGuidanceDialog()
+        }
+
+        binding.shareDiagnosticsButton.setOnClickListener {
+            shareDiagnosticReport()
         }
 
         binding.githubButton.setOnClickListener {
@@ -132,7 +176,21 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
+    private fun setWatermarkSwitchChecked(checked: Boolean) {
+        if (binding.watermarkSwitch.isChecked == checked) return
+        isUpdatingWatermarkSwitch = true
+        try {
+            binding.watermarkSwitch.isChecked = checked
+        } finally {
+            isUpdatingWatermarkSwitch = false
+        }
+    }
+
     private fun updateOverlayPermissionState() {
+        val overlayRequired = PermissionUtils.isOverlayPermissionRequired(repository.isWatermarkEnabled())
+        binding.overlayPermissionContainer.visibility = if (overlayRequired) View.VISIBLE else View.GONE
+        if (!overlayRequired) return
+
         val granted = PermissionUtils.canDrawOverlays(this)
         binding.overlayPermissionState.text = if (granted) {
             getString(R.string.permission_granted)
@@ -145,6 +203,67 @@ class SettingsActivity : AppCompatActivity() {
                 if (granted) R.color.status_active else R.color.status_inactive
             )
         )
+        binding.grantOverlayPermissionButton.visibility = if (granted) View.GONE else View.VISIBLE
+    }
+
+    private fun updateReliabilityControlsState() {
+        val debounceSec = repository.getAlertDebounceSeconds()
+        binding.alertDebounceSlider.value = debounceSec.toFloat()
+        updateAlertDebounceLabel(debounceSec)
+
+        binding.autoReenableSwitch.isChecked = repository.isAutoReenableAccessibilityEnabled()
+        val writeSecureGranted = PermissionUtils.hasWriteSecureSettingsPermission(this)
+        binding.autoReenablePermissionState.text = getString(
+            if (writeSecureGranted) {
+                R.string.auto_reenable_permission_granted
+            } else {
+                R.string.auto_reenable_permission_missing
+            }
+        )
+        binding.autoReenablePermissionState.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (writeSecureGranted) R.color.status_active else R.color.text_secondary
+            )
+        )
+    }
+
+    private fun updateAlertDebounceLabel(seconds: Int) {
+        binding.alertDebounceValue.text = if (seconds == 0) {
+            getString(R.string.alert_debounce_immediate)
+        } else {
+            getString(R.string.alert_debounce_seconds, seconds)
+        }
+    }
+
+    private fun showOemBatteryGuidanceDialog() {
+        val guidance = OemBatteryOptimizationHelper.getGuidance()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(guidance.title)
+            .setMessage(guidance.instructions)
+            .setPositiveButton(R.string.battery_oem_dialog_positive) { _, _ ->
+                if (!OemBatteryOptimizationHelper.openSettingsBestEffort(this)) {
+                    Toast.makeText(this, R.string.unable_to_open_settings, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.battery_oem_dialog_dismiss, null)
+            .show()
+    }
+
+    private fun shareDiagnosticReport() {
+        lifecycleScope.launch {
+            val report = withContext(Dispatchers.IO) {
+                ProcessDiagnosticsTracker.collectAndLogHistoricalProcessExits(applicationContext)
+                val events = SecurityLogDatabaseHelper(applicationContext).getEvents(limit = 100)
+                DiagnosticReportGenerator.generateRedactedReport(applicationContext, events)
+            }
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, getString(R.string.share_report_subject))
+                putExtra(Intent.EXTRA_TEXT, report)
+            }
+            startActivity(Intent.createChooser(shareIntent, getString(R.string.share_diagnostics_button)))
+        }
     }
 
     private fun checkForUpdates() {

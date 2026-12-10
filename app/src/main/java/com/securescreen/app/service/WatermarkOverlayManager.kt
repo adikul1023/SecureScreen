@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -22,13 +23,17 @@ internal interface WatermarkWindowBackend {
     fun addView(view: TextView, params: WindowManager.LayoutParams, onDetached: () -> Unit): Boolean
     fun removeView(view: TextView)
     fun isViewAttached(view: TextView): Boolean
+    fun isViewHealthyForDisplay(view: TextView): Boolean = isViewAttached(view)
     fun createTextView(): TextView
     fun updateTextView(view: TextView, alpha: Float, text: String)
 }
 
 class WatermarkOverlayManager internal constructor(
     private val windowTypeOverride: Int?,
-    private val backend: WatermarkWindowBackend
+    private val backend: WatermarkWindowBackend,
+    private val elapsedRealtimeProvider: () -> Long = {
+        runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+    }
 ) {
 
     constructor(
@@ -41,6 +46,7 @@ class WatermarkOverlayManager internal constructor(
 
     private var watermarkView: TextView? = null
     private var pendingAttach = false
+    private var pendingAttachSinceElapsedMs = 0L
 
     fun showOrUpdate(opacityPercent: Int, sessionId: String): Boolean {
         if (!backend.isMainThread()) {
@@ -54,13 +60,21 @@ class WatermarkOverlayManager internal constructor(
 
         val existingView = watermarkView
         if (existingView != null) {
-            if (pendingAttach || backend.isViewAttached(existingView)) {
+            val attached = backend.isViewAttached(existingView)
+            if (attached) {
+                pendingAttach = false
+            }
+            val pendingStillValid = pendingAttach && !hasPendingAttachTimedOut()
+            val attachedAndHealthy = attached && backend.isViewHealthyForDisplay(existingView)
+
+            if (pendingStillValid || attachedAndHealthy) {
                 backend.updateTextView(existingView, opacityAlpha, text)
                 return true
             } else {
                 runCatching { backend.removeView(existingView) }
                 watermarkView = null
                 pendingAttach = false
+                pendingAttachSinceElapsedMs = 0L
             }
         }
 
@@ -93,20 +107,24 @@ class WatermarkOverlayManager internal constructor(
         }
 
         pendingAttach = true
+        pendingAttachSinceElapsedMs = elapsedRealtimeProvider()
         val added = backend.addView(view, params) {
             pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
             if (watermarkView === view) {
                 watermarkView = null
             }
         }
         if (!added) {
             pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
             watermarkView = null
             return false
         }
 
         if (backend.isViewAttached(view)) {
             pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
         }
         watermarkView = view
         backend.updateTextView(view, opacityAlpha, text)
@@ -120,12 +138,14 @@ class WatermarkOverlayManager internal constructor(
         }
 
         pendingAttach = false
+        pendingAttachSinceElapsedMs = 0L
         val view = watermarkView ?: return
         try {
             runCatching { backend.removeView(view) }
         } finally {
             watermarkView = null
             pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
         }
     }
 
@@ -139,7 +159,17 @@ class WatermarkOverlayManager internal constructor(
 
     fun isShowing(): Boolean {
         val view = watermarkView ?: return false
-        return pendingAttach || backend.isViewAttached(view)
+        if (backend.isViewAttached(view)) {
+            pendingAttach = false
+            pendingAttachSinceElapsedMs = 0L
+            return true
+        }
+        return pendingAttach && !hasPendingAttachTimedOut()
+    }
+
+    private fun hasPendingAttachTimedOut(): Boolean {
+        if (!pendingAttach) return false
+        return (elapsedRealtimeProvider() - pendingAttachSinceElapsedMs) >= PENDING_ATTACH_TIMEOUT_MS
     }
 
     private fun buildWatermarkText(sessionId: String): String {
@@ -196,6 +226,12 @@ class WatermarkOverlayManager internal constructor(
 
         override fun isViewAttached(view: TextView): Boolean = view.isAttachedToWindow
 
+        override fun isViewHealthyForDisplay(view: TextView): Boolean {
+            return view.isAttachedToWindow &&
+                view.visibility == View.VISIBLE &&
+                view.windowVisibility == View.VISIBLE
+        }
+
         override fun createTextView(): TextView {
             return TextView(context).apply {
                 setTextColor(Color.WHITE)
@@ -213,5 +249,6 @@ class WatermarkOverlayManager internal constructor(
 
     companion object {
         private const val TAG = "WatermarkOverlay"
+        internal const val PENDING_ATTACH_TIMEOUT_MS = 1_500L
     }
 }

@@ -13,8 +13,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.chip.Chip
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.OemBatteryOptimizationHelper
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.databinding.ActivityPermissionsBinding
 import com.securescreen.app.service.AccessibilityStatus
@@ -96,6 +98,8 @@ class PermissionsActivity : AppCompatActivity() {
         val accessibilityStatus = PermissionUtils.getAccessibilityStatus(this)
         val accessibilityHealthy = accessibilityStatus == AccessibilityStatus.CONNECTED_HEALTHY
         val batteryIgnored = PermissionUtils.isIgnoringBatteryOptimizations(this)
+        val overlayRequired = PermissionUtils.isOverlayPermissionRequired(repository.isWatermarkEnabled())
+        val overlayGranted = PermissionUtils.canDrawOverlays(this)
 
         val exactAlarmAllowed = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             null
@@ -118,7 +122,15 @@ class PermissionsActivity : AppCompatActivity() {
         binding.grantUsageAccessButton.visibility = if (usageGranted) android.view.View.GONE else android.view.View.VISIBLE
         binding.grantNotificationPermissionButton.visibility = if (notificationGranted) android.view.View.GONE else android.view.View.VISIBLE
         binding.grantAccessibilityPermissionButton.visibility = if (accessibilityHealthy) android.view.View.GONE else android.view.View.VISIBLE
-        binding.grantOverlayPermissionButton.visibility = if (PermissionUtils.canDrawOverlays(this)) android.view.View.GONE else android.view.View.VISIBLE
+        if (overlayRequired) {
+            binding.overlayChip.visibility = android.view.View.VISIBLE
+            updatePermissionChip(binding.overlayChip, "Overlay", overlayGranted, "Granted", "Not granted")
+            binding.grantOverlayPermissionButton.visibility =
+                if (overlayGranted) android.view.View.GONE else android.view.View.VISIBLE
+        } else {
+            binding.overlayChip.visibility = android.view.View.GONE
+            binding.grantOverlayPermissionButton.visibility = android.view.View.GONE
+        }
         binding.grantExactAlarmPermissionButton.visibility = if (exactAlarmAllowed == true) android.view.View.GONE else android.view.View.VISIBLE
         binding.openBatteryOptimizationButton.visibility = if (batteryIgnored) android.view.View.GONE else android.view.View.VISIBLE
 
@@ -151,39 +163,28 @@ class PermissionsActivity : AppCompatActivity() {
     }
 
     private fun openBatteryOptimizationGuide() {
-        val intents = listOf(
-            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
-            Intent(Settings.ACTION_SETTINGS)
-        )
-
-        val opened = intents.firstOrNull { intent ->
-            intent.resolveActivity(packageManager) != null
-        }?.let { intent ->
-            runCatching { startActivity(intent) }.isSuccess
-        } ?: false
-
-        if (!opened) {
-            Toast.makeText(this, R.string.unable_to_open_settings, Toast.LENGTH_SHORT).show()
-        }
+        val guidance = OemBatteryOptimizationHelper.getGuidance()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(guidance.title)
+            .setMessage(guidance.instructions)
+            .setPositiveButton(R.string.battery_oem_dialog_positive) { _, _ ->
+                if (!OemBatteryOptimizationHelper.openSettingsBestEffort(this)) {
+                    Toast.makeText(this, R.string.unable_to_open_settings, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.battery_oem_dialog_dismiss, null)
+            .show()
     }
 
     private fun requestBatteryOptimizationExemption() {
-        val intent = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:$packageName")
-        )
-
-        if (intent.resolveActivity(packageManager) != null) {
-            try {
-                startActivity(intent)
-                return
-            } catch (_: ActivityNotFoundException) {
-                // Fall through to the guide below.
-            }
+        val guidance = OemBatteryOptimizationHelper.getGuidance()
+        if (guidance.requiresExtraOemSteps) {
+            openBatteryOptimizationGuide()
+            return
         }
-
-        openBatteryOptimizationGuide()
+        if (!OemBatteryOptimizationHelper.openSettingsBestEffort(this)) {
+            Toast.makeText(this, R.string.unable_to_open_settings, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun updateAccessibilityChip(chip: Chip, status: AccessibilityStatus) {

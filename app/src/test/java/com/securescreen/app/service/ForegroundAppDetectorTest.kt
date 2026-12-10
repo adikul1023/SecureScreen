@@ -135,4 +135,32 @@ class ForegroundAppDetectorTest {
 
         assertEquals("com.protected.app", detector.getForegroundSnapshot(3_500L).packageName)
     }
+
+    @Test
+    fun testMultiWindowVisibleProtectedAppDetection() {
+        val protectedSet = setOf("com.brave.browser")
+
+        // Resumed without a subsequent ACTIVITY_STOPPED (23) -> visible in split/freeform/PiP
+        val stillVisibleSamples = listOf(
+            ForegroundAppDetector.LifecycleSample("com.brave.browser", 1, 10_000L), // ACTIVITY_RESUMED
+            ForegroundAppDetector.LifecycleSample("com.brave.browser", 2, 11_000L)  // ACTIVITY_PAUSED (unfocused freeform/PiP)
+        )
+        assertTrue(detector.hasVisibleProtectedPackage(protectedSet, stillVisibleSamples))
+
+        // Stopped afterwards -> no longer visible on screen
+        val stoppedSamples = stillVisibleSamples + ForegroundAppDetector.LifecycleSample(
+            "com.brave.browser",
+            23, // ACTIVITY_STOPPED
+            12_000L
+        )
+        assertFalse(detector.hasVisibleProtectedPackage(protectedSet, stoppedSamples))
+
+        // Resumed again later -> visible again
+        val resumedAgain = stoppedSamples + ForegroundAppDetector.LifecycleSample(
+            "com.brave.browser",
+            1,
+            13_000L
+        )
+        assertTrue(detector.hasVisibleProtectedPackage(protectedSet, resumedAgain))
+    }
 }

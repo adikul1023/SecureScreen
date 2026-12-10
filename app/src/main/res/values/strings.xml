@@ -71,7 +71,7 @@
     <string name="app_icon">App icon</string>
 
     <string name="usage_access_required">Usage access permission is required.</string>
-    <string name="overlay_permission_required">Overlay permission is required for protection.</string>
+    <string name="overlay_permission_required">Overlay permission is required for watermark overlay.</string>
     <string name="notification_permission_required">Notification permission is required for foreground protection and quick toggle.</string>
     <string name="accessibility_permission_required">Accessibility permission is required for protection.</string>
     <string name="accessibility_service_disconnected">Accessibility is enabled in Settings but not connected. Toggle it off and on in Accessibility Settings to reconnect.</string>
@@ -146,4 +146,28 @@
     <string name="total_events_count">%1$d events recorded (local-only)</string>
     <string name="error_count_badge">%1$d Errors</string>
     <string name="warning_count_badge">%1$d Warnings</string>
+
+    <string name="alert_notification_channel_name">Protection Alerts</string>
+    <string name="alert_notification_channel_description">High-priority alerts when protection is deactivated or interrupted by Android.</string>
+    <string name="alert_action_diagnostics">Diagnostics</string>
+    <string name="alert_accessibility_disconnected_title">SecureScreen protection interrupted</string>
+    <string name="alert_accessibility_disconnected_details">Accessibility service disconnected while protection was active. Tap to reconnect or inspect diagnostics.</string>
+    <string name="alert_accessibility_disabled_title">SecureScreen Accessibility disabled</string>
+    <string name="alert_accessibility_disabled_details">Android or an automation turned off Accessibility for SecureScreen. Re-enable Accessibility to resume protection.</string>
+    <string name="alert_protection_interrupted_title">Protection was interrupted</string>
+    <string name="alert_protection_interrupted_time_details">Protection stopped unexpectedly around %1$s. Check Battery / Sleeping Apps settings or inspect Diagnostics.</string>
+    <string name="alert_fgs_timeout_details">Foreground service stopped due to an Android system timeout. Tap to resume or inspect diagnostics.</string>
+
+    <string name="battery_oem_dialog_positive">Open Battery Settings</string>
+    <string name="battery_oem_dialog_dismiss">Dismiss</string>
+    <string name="reliability_section_title">Reliability &amp; Recovery</string>
+    <string name="auto_reenable_accessibility_title">Auto re-enable Accessibility</string>
+    <string name="auto_reenable_accessibility_hint">Opt-in: automatically restores Accessibility if the system disables it (do not enable if an automation toggles Accessibility for banking apps).</string>
+    <string name="auto_reenable_permission_granted">WRITE_SECURE_SETTINGS granted: automatic recovery active.</string>
+    <string name="auto_reenable_permission_missing">Requires permission via ADB or Shizuku:\nadb shell pm grant com.securescreen.app android.permission.WRITE_SECURE_SETTINGS</string>
+    <string name="alert_debounce_title">Interruption alert delay</string>
+    <string name="alert_debounce_immediate">Alert delay: Immediate (0s)</string>
+    <string name="alert_debounce_seconds">Alert delay: %1$ds</string>
+    <string name="oem_battery_settings_button">Battery &amp; Sleeping Apps Guide</string>
+    <string name="share_diagnostics_button">Share Diagnostic Report</string>
 </resources>

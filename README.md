@@ -36,6 +36,10 @@ SecureScreen is a Kotlin Android app that prevents screenshots and screen record
 - Enable the SecureScreen accessibility service when prompted.
 - Grant Overlay permission only if watermark is enabled.
 
+## Known Limitations
+
+- **Split-Screen, Pop-Up / Freeform, and PiP Windows (App-Wise Mode):** Android attributes foreground focus to whichever window you interact with. If you interact with another app outside the protected app's borders in Split View, Pop-Up View, or Picture-in-Picture, App-Wise protection may disengage while focus sits outside that window. For continuous coverage across Split-Screen, Pop-Up, or multi-window layouts, switch to **System-wide protection** on the main screen.
+
 ## Play Store Release
 
 Please support me to bring the app to Play Store.

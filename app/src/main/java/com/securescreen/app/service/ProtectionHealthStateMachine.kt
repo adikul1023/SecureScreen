@@ -35,7 +35,8 @@ data class ProtectionHealthSnapshot(
     val accessibilityConnected: Boolean,
     val accessibilityInitializedHealthy: Boolean,
     val recoveryInProgress: Boolean = false,
-    val recoveryErrorReason: String? = null
+    val recoveryErrorReason: String? = null,
+    val accessibilityRunningInSystem: Boolean = true
 )
 
 data class ProtectionHealthEvaluation(
@@ -77,7 +78,8 @@ object ProtectionHealthStateMachine {
     fun evaluateAccessibilityStatus(snapshot: ProtectionHealthSnapshot): AccessibilityStatus {
         return when {
             !snapshot.accessibilityEnabledInSettings -> AccessibilityStatus.DISABLED_IN_SETTINGS
-            !snapshot.accessibilityConnected -> AccessibilityStatus.ENABLED_DISCONNECTED
+            !snapshot.accessibilityConnected || !snapshot.accessibilityRunningInSystem ->
+                AccessibilityStatus.ENABLED_DISCONNECTED
             !snapshot.recoveryErrorReason.isNullOrBlank() -> AccessibilityStatus.CONNECTED_ERROR
             !snapshot.accessibilityInitializedHealthy -> AccessibilityStatus.CONNECTED_INITIALIZING
             else -> AccessibilityStatus.CONNECTED_HEALTHY
@@ -98,6 +100,7 @@ object ProtectionHealthStateMachine {
         if (!snapshot.protectionEnabled || snapshot.recoveryInProgress) return false
         if (!snapshot.accessibilityEnabledInSettings ||
             !snapshot.accessibilityConnected ||
+            !snapshot.accessibilityRunningInSystem ||
             !snapshot.accessibilityInitializedHealthy
         ) {
             return false

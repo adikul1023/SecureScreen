@@ -72,4 +72,10 @@ class PermissionUtilsComponentMatchTest {
             )
         }
     }
+
+    @Test
+    fun `overlay permission is only required when watermark is enabled`() {
+        assertFalse(PermissionUtils.isOverlayPermissionRequired(watermarkEnabled = false))
+        assertTrue(PermissionUtils.isOverlayPermissionRequired(watermarkEnabled = true))
+    }
 }

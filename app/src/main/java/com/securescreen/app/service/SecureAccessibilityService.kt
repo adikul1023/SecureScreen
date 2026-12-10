@@ -1,22 +1,60 @@
 package com.securescreen.app.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.InputMethodManager
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.PermissionUtils
+import com.securescreen.app.data.log.SecurityLogger
 
 class SecureAccessibilityService : AccessibilityService() {
 
-    private var repository: AppRepository? = null
     private var secureOverlayManager: SecureOverlayManager? = null
     private var watermarkOverlayManager: WatermarkOverlayManager? = null
+    private var repository: AppRepository? = null
     private var receiverRegistered = false
+
+    // Self-sufficient fallback enforcement state used when ForegroundService is killed/frozen
+    // while the OS keeps this AccessibilityService bound.
+    private val fallbackHandler = Handler(Looper.getMainLooper())
+    private var fallbackDetector: ForegroundAppDetector? = null
+    private var fallbackKeyguardManager: KeyguardManager? = null
+    private var fallbackPowerManager: PowerManager? = null
+    private var fallbackInputMethodManager: InputMethodManager? = null
+    private var fallbackProtectedSessionActive = false
+    private var fallbackExitCandidateSinceElapsedMs = 0L
+    private var fallbackForceRecentsMaskUntilElapsedMs = 0L
+    private var fallbackRecentsOverrideActive = false
+    private var fallbackLastRecentsActiveElapsedMs = 0L
+    private var fallbackCurrentSecureMode: SecureOverlayManager.Mode? = null
+    private var fallbackFollowUpScheduled = false
+    private var settingsObserver: ContentObserver? = null
+
+    private val fallbackFollowUpRunnable = Runnable {
+        fallbackFollowUpScheduled = false
+        if (!ForegroundService.isRunning() &&
+            isReadyForOverlay() &&
+            repository?.isProtectionEnabled() == true &&
+            repository?.isUserStoppedService() != true
+        ) {
+            evaluateFallbackProtection("FALLBACK_FOLLOW_UP")
+        }
+    }
 
     private val overlayCommandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -53,12 +91,21 @@ class SecureAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         connectionGeneration += 1L
+        connectedElapsedMs = SystemClock.elapsedRealtime()
         isConnected = true
         isInitializedHealthy = false
         lastInitError = null
 
         val initResult = runCatching {
-            repository = AppRepository(applicationContext)
+            val repo = AppRepository(applicationContext)
+            repository = repo
+            fallbackDetector = ForegroundAppDetector(applicationContext)
+            fallbackKeyguardManager = getSystemService(KeyguardManager::class.java)
+            fallbackPowerManager = getSystemService(PowerManager::class.java)
+            fallbackInputMethodManager = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            resetFallbackState()
+
+            // Always tear down any prior WindowManager overlays and rebuild with this service instance.
             secureOverlayManager?.cleanup()
             watermarkOverlayManager?.cleanup()
             secureOverlayManager = SecureOverlayManager(
@@ -70,6 +117,7 @@ class SecureAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
             )
             registerOverlayReceiver()
+            registerSettingsObserver()
         }
 
         if (initResult.isSuccess) {
@@ -102,19 +150,34 @@ class SecureAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val pkg = event.packageName?.toString()
-            val cls = event.className?.toString()
-            if (!pkg.isNullOrBlank()) {
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                val pkg = event.packageName?.toString()
+                val cls = event.className?.toString()
+                if (pkg.isNullOrBlank()) return
+
                 if (ForegroundService.isRunning()) {
+                    resetFallbackState()
                     ForegroundService.onAccessibilityWindowChanged(pkg, cls)
                 } else {
-                    val intent = Intent(ACTION_WINDOW_STATE_CHANGED).apply {
-                        setPackage(packageName)
-                        putExtra(EXTRA_PACKAGE_NAME, pkg)
-                        putExtra(EXTRA_CLASS_NAME, cls)
-                    }
-                    sendBroadcast(intent)
+                    handleFallbackWindowChanged(pkg, cls)
+                }
+            }
+
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastWindowsChangedDispatchElapsedMs < WINDOWS_CHANGED_DEBOUNCE_MS) {
+                    return
+                }
+                lastWindowsChangedDispatchElapsedMs = now
+
+                if (ForegroundService.isRunning()) {
+                    ForegroundService.onAccessibilityWindowsChanged()
+                } else if (repository?.isProtectionEnabled() == true &&
+                    repository?.isUserStoppedService() != true
+                ) {
+                    evaluateFallbackProtection("FALLBACK_WINDOWS_CHANGED")
                 }
             }
         }
@@ -122,6 +185,7 @@ class SecureAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         Log.w(TAG, "Accessibility service interrupted")
+        ForegroundService.onAccessibilityInterrupted()
     }
 
     fun isReadyForOverlay(): Boolean {
@@ -129,6 +193,43 @@ class SecureAccessibilityService : AccessibilityService() {
             isInitializedHealthy &&
             secureOverlayManager != null &&
             watermarkOverlayManager != null
+    }
+
+    data class MultiWindowInfo(
+        val applicationWindowCount: Int,
+        val hasSplitDivider: Boolean,
+        val hasPipWindow: Boolean
+    ) {
+        val isMultiWindowOrPip: Boolean
+            get() = applicationWindowCount >= 2 || hasSplitDivider || hasPipWindow
+    }
+
+    fun getMultiWindowInfo(): MultiWindowInfo {
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        var appCount = 0
+        var splitDivider = false
+        var pip = false
+        for (window in windowList) {
+            if (window.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) {
+                splitDivider = true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && window.isInPictureInPictureMode) {
+                pip = true
+            }
+            if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                appCount += 1
+            }
+        }
+        return MultiWindowInfo(
+            applicationWindowCount = appCount,
+            hasSplitDivider = splitDivider,
+            hasPipWindow = pip
+        )
+    }
+
+    fun isOverlayHealthy(expectedMode: SecureOverlayManager.Mode? = null): Boolean {
+        if (!isReadyForOverlay()) return false
+        return secureOverlayManager?.isOverlayHealthy(expectedMode) == true
     }
 
     fun showSecureOverlay(mode: SecureOverlayManager.Mode): Boolean {
@@ -154,8 +255,147 @@ class SecureAccessibilityService : AccessibilityService() {
         watermarkOverlayManager?.cleanup()
     }
 
+    private fun handleFallbackWindowChanged(pkg: String, cls: String?) {
+        val repo = repository ?: return
+        if (!repo.isProtectionEnabled() || repo.isUserStoppedService()) {
+            cleanupOverlays()
+            resetFallbackState()
+            return
+        }
+        if (pkg == packageName || isImePackageFallback(pkg)) return
+
+        val detector = fallbackDetector ?: return
+        detector.updateFromAccessibility(pkg, cls)
+        if (detector.isRecentsVisible(pkg, cls) && repo.getProtectedPackages().isNotEmpty()) {
+            fallbackForceRecentsMaskUntilElapsedMs =
+                SystemClock.elapsedRealtime() + 1_500L
+        }
+        evaluateFallbackProtection("FALLBACK_WINDOW_STATE")
+        tryRestartForegroundServiceBestEffort()
+    }
+
+    private fun evaluateFallbackProtection(source: String) {
+        val repo = repository ?: return
+        if (!repo.isProtectionEnabled() || repo.isUserStoppedService() || !isReadyForOverlay()) {
+            cleanupOverlays()
+            resetFallbackState()
+            return
+        }
+
+        if (!PermissionUtils.hasUsageStatsPermission(this)) {
+            cleanupOverlays()
+            resetFallbackState()
+            return
+        }
+
+        if (fallbackPowerManager?.isInteractive == false || fallbackKeyguardManager?.isKeyguardLocked == true) {
+            hideSecureOverlay()
+            hideWatermark()
+            fallbackCurrentSecureMode = null
+            return
+        }
+
+        val detector = fallbackDetector ?: ForegroundAppDetector(applicationContext).also {
+            fallbackDetector = it
+        }
+        val now = SystemClock.elapsedRealtime()
+        val snapshot = detector.getForegroundSnapshot()
+        val currentForeground = snapshot.packageName
+        val currentClass = snapshot.className
+
+        val evaluation = ProtectionSessionEvaluator.evaluate(
+            nowElapsedMs = now,
+            currentForeground = currentForeground,
+            protectedPackages = repo.getProtectedPackages(),
+            servicePackageName = packageName,
+            fullSystemProtectionEnabled = repo.isAggressiveModeEnabled(),
+            shouldBypassSystemWideProtection = false,
+            isImeForeground = isImePackageFallback(currentForeground),
+            isRecentsDetected = detector.isRecentsVisible(currentForeground, currentClass),
+            isLauncherPackage = detector.isLauncherPackage(currentForeground),
+            isLauncherHomeWorkspace = detector.isLauncherHomeWorkspace(currentForeground, currentClass),
+            isSystemUiPackage = detector.isSystemUiPackage(currentForeground),
+            currentState = ProtectionSessionEvaluator.EvaluationState(
+                protectedSessionActive = fallbackProtectedSessionActive,
+                sessionExitCandidateSinceElapsedMs = fallbackExitCandidateSinceElapsedMs,
+                forceRecentsMaskUntilElapsedMs = fallbackForceRecentsMaskUntilElapsedMs,
+                isRecentsOverrideActive = fallbackRecentsOverrideActive,
+                lastRecentsActiveElapsedMs = fallbackLastRecentsActiveElapsedMs
+            ),
+            currentSecureMode = fallbackCurrentSecureMode,
+            sessionExitConfirmMs = 1_500L
+        )
+
+        fallbackProtectedSessionActive = evaluation.updatedState.protectedSessionActive
+        fallbackExitCandidateSinceElapsedMs = evaluation.updatedState.sessionExitCandidateSinceElapsedMs
+        fallbackForceRecentsMaskUntilElapsedMs = evaluation.updatedState.forceRecentsMaskUntilElapsedMs
+        fallbackRecentsOverrideActive = evaluation.updatedState.isRecentsOverrideActive
+        fallbackLastRecentsActiveElapsedMs = evaluation.updatedState.lastRecentsActiveElapsedMs
+
+        val mwInfo = getMultiWindowInfo()
+        val multiWindowProtected = mwInfo.isMultiWindowOrPip &&
+            detector.isProtectedPackageVisibleInMultiWindow(repo.getProtectedPackages())
+
+        val targetMode = if (evaluation.targetMode != null) {
+            evaluation.targetMode
+        } else if (multiWindowProtected) {
+            SecureOverlayManager.Mode.TRANSPARENT
+        } else {
+            null
+        }
+        if (targetMode != null) {
+            if (showSecureOverlay(targetMode)) {
+                fallbackCurrentSecureMode = targetMode
+            }
+        } else if (fallbackCurrentSecureMode != null && evaluation.shouldTeardownImmediately) {
+            hideSecureOverlay()
+            fallbackCurrentSecureMode = null
+        }
+
+        if (repo.isWatermarkEnabled()) {
+            showWatermark(repo.getWatermarkOpacityPercent(), repo.getSessionId())
+        } else {
+            hideWatermark()
+        }
+
+        val needsFollowUp = multiWindowProtected ||
+            fallbackRecentsOverrideActive ||
+            fallbackExitCandidateSinceElapsedMs > 0L ||
+            (fallbackCurrentSecureMode != null && targetMode == null)
+        if (needsFollowUp && !fallbackFollowUpScheduled) {
+            fallbackFollowUpScheduled = true
+            fallbackHandler.postDelayed(fallbackFollowUpRunnable, if (multiWindowProtected) 400L else 200L)
+        } else if (!needsFollowUp && fallbackFollowUpScheduled) {
+            fallbackHandler.removeCallbacks(fallbackFollowUpRunnable)
+            fallbackFollowUpScheduled = false
+        }
+
+        Log.d(TAG, "Fallback evaluation [$source]: pkg=$currentForeground target=$targetMode")
+    }
+
+    private fun isImePackageFallback(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        val enabled = runCatching {
+            fallbackInputMethodManager?.enabledInputMethodList?.map { it.packageName }
+        }.getOrNull().orEmpty()
+        return pkg in enabled
+    }
+
+    private fun resetFallbackState() {
+        fallbackHandler.removeCallbacks(fallbackFollowUpRunnable)
+        fallbackFollowUpScheduled = false
+        fallbackProtectedSessionActive = false
+        fallbackExitCandidateSinceElapsedMs = 0L
+        fallbackForceRecentsMaskUntilElapsedMs = 0L
+        fallbackRecentsOverrideActive = false
+        fallbackLastRecentsActiveElapsedMs = 0L
+        fallbackCurrentSecureMode = null
+    }
+
     private fun teardownOnDisconnect(source: String) {
         Log.i(TAG, "Tearing down accessibility service ($source)")
+        unregisterSettingsObserver()
+        resetFallbackState()
         runCatching { secureOverlayManager?.cleanup() }
         runCatching { watermarkOverlayManager?.cleanup() }
         secureOverlayManager = null
@@ -167,11 +407,29 @@ class SecureAccessibilityService : AccessibilityService() {
             instance = null
             isConnected = false
             isInitializedHealthy = false
+            connectedElapsedMs = 0L
             lastInitError = null
             ForegroundService.onAccessibilityDisconnected()
         }
 
-        if (repository?.isProtectionEnabled() == true) {
+        val repo = repository ?: AppRepository(applicationContext)
+        if (repo.isProtectionEnabled() && !repo.isUserStoppedService()) {
+            if (repo.isAutoReenableAccessibilityEnabled()) {
+                AccessibilityAutoReenableHelper.tryAutoReenable(
+                    context = applicationContext,
+                    expectedByProtection = true,
+                    userEnabledFeature = true,
+                    suppressedByAppToggle = false
+                )
+            }
+            if (!ForegroundService.isRunning()) {
+                ProtectionAlertManager.scheduleDebouncedInterruptionAlert(
+                    context = applicationContext,
+                    title = getString(com.securescreen.app.R.string.alert_accessibility_disconnected_title),
+                    details = getString(com.securescreen.app.R.string.alert_accessibility_disconnected_details),
+                    includeAccessibilityAction = true
+                )
+            }
             runCatching { ForegroundService.scheduleWatchdog(this) }
         }
     }
@@ -202,24 +460,85 @@ class SecureAccessibilityService : AccessibilityService() {
         receiverRegistered = false
     }
 
+    private fun registerSettingsObserver() {
+        if (settingsObserver != null) return
+        val observer = object : ContentObserver(fallbackHandler) {
+            override fun onChange(selfChange: Boolean) {
+                val repo = repository ?: return
+                if (!repo.isProtectionEnabled() || repo.isUserStoppedService()) return
+                val enabled = PermissionUtils.isAccessibilityServiceEnabled(
+                    applicationContext,
+                    SecureAccessibilityService::class.java
+                )
+                if (!enabled) {
+                    if (repo.isAutoReenableAccessibilityEnabled()) {
+                        AccessibilityAutoReenableHelper.tryAutoReenable(
+                            context = applicationContext,
+                            expectedByProtection = true,
+                            userEnabledFeature = true,
+                            suppressedByAppToggle = false
+                        )
+                    }
+                    if (ForegroundService.isRunning()) {
+                        ForegroundService.onAccessibilitySettingsObserved()
+                    } else {
+                        ProtectionAlertManager.scheduleDebouncedInterruptionAlert(
+                            context = applicationContext,
+                            title = getString(com.securescreen.app.R.string.alert_accessibility_disabled_title),
+                            details = getString(com.securescreen.app.R.string.alert_accessibility_disabled_details),
+                            includeAccessibilityAction = true
+                        )
+                    }
+                }
+            }
+        }
+        val uri = Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        runCatching {
+            contentResolver.registerContentObserver(uri, false, observer)
+            settingsObserver = observer
+        }
+    }
+
+    private fun unregisterSettingsObserver() {
+        val observer = settingsObserver ?: return
+        runCatching { contentResolver.unregisterContentObserver(observer) }
+        settingsObserver = null
+    }
+
     private fun notifyConnectedAndEnsureService() {
         ForegroundService.onAccessibilityConnected()
 
-        if (repository?.isProtectionEnabled() != true) return
+        val repo = repository ?: return
+        if (!repo.isProtectionEnabled() || repo.isUserStoppedService()) return
 
         if (!ForegroundService.isRunning()) {
-            runCatching {
-                ForegroundService.start(this)
-                ForegroundService.setProtectionEnabled(this, true)
-            }.onFailure { throwable ->
-                Log.w(TAG, "Unable to start ForegroundService directly on reconnect", throwable)
-            }
+            evaluateFallbackProtection("A11Y_CONNECTED_FALLBACK")
+            tryRestartForegroundServiceBestEffort()
         }
         runCatching { ForegroundService.scheduleWatchdog(this) }
     }
 
+    private fun tryRestartForegroundServiceBestEffort() {
+        if (ForegroundService.isRunning()) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastServiceRestartAttemptElapsedMs < 15_000L) return
+        lastServiceRestartAttemptElapsedMs = now
+
+        runCatching {
+            ForegroundService.start(this)
+            ForegroundService.setProtectionEnabled(this, true)
+        }.onFailure { throwable ->
+            Log.w(TAG, "Unable to restart ForegroundService directly from AccessibilityService", throwable)
+            SecurityLogger.logServiceRestarted(
+                applicationContext,
+                "AccessibilityService enforcing fallback directly (ForegroundService start blocked)"
+            )
+        }
+    }
+
     companion object {
         private const val TAG = "SecureAccessibilitySvc"
+        private const val WINDOWS_CHANGED_DEBOUNCE_MS = 60L
 
         const val ACTION_SHOW_SECURE_OVERLAY = "com.securescreen.app.action.SHOW_SECURE_OVERLAY"
         const val ACTION_HIDE_SECURE_OVERLAY = "com.securescreen.app.action.HIDE_SECURE_OVERLAY"
@@ -244,6 +563,10 @@ class SecureAccessibilityService : AccessibilityService() {
             private set
 
         @Volatile
+        var connectedElapsedMs: Long = 0L
+            private set
+
+        @Volatile
         private var isConnected: Boolean = false
 
         @Volatile
@@ -252,6 +575,12 @@ class SecureAccessibilityService : AccessibilityService() {
         @Volatile
         var lastInitError: String? = null
             private set
+
+        @Volatile
+        private var lastWindowsChangedDispatchElapsedMs = 0L
+
+        @Volatile
+        private var lastServiceRestartAttemptElapsedMs = 0L
 
         fun isServiceConnected(): Boolean = isConnected && instance != null
 

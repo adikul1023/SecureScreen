@@ -14,9 +14,9 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -27,6 +27,7 @@ import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.UpdateNotificationManager
+import com.securescreen.app.data.log.ProcessDiagnosticsTracker
 import com.securescreen.app.data.log.SecurityEvent
 import com.securescreen.app.data.log.SecurityEventSeverity
 import com.securescreen.app.data.log.SecurityEventType
@@ -41,12 +42,13 @@ class ForegroundService : Service() {
     private lateinit var detector: ForegroundAppDetector
     private lateinit var inputMethodManager: InputMethodManager
     private lateinit var keyguardManager: KeyguardManager
+    private lateinit var powerManager: PowerManager
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var secureActive = false
     private var currentSecureMode: SecureOverlayManager.Mode? = null
     private var lastForegroundPackage: String? = null
-    private var fastPollingUntilElapsedMs = 0L
+    private var transientEvalUntilElapsedMs = 0L
     private var teardownScheduled = false
     private var forceRecentsMaskUntilElapsedMs = 0L
     private var isRecentsOverrideActive = false
@@ -63,14 +65,16 @@ class ForegroundService : Service() {
     private var recoveryErrorReason: String? = null
     private var lastRecoveredConnectionGeneration = 0L
     private var accessibilitySettingsObserver: ContentObserver? = null
+    private var appInitiatedAccessibilityToggle = false
+    private var overlaySelfHealAttempts = 0
+    private var multiWindowSlowTickActive = false
+    private var screenOffOrLocked = false
+    private var lastNotificationBuildElapsedMs = 0L
 
     private var currentlyActiveProtectedPackage: String? = null
     private var lastUsageGranted: Boolean? = null
     private var lastAccessibilitySettingsEnabled: Boolean? = null
     private var lastAccessibilityConnected: Boolean? = null
-
-    private var watchdogHandlerThread: HandlerThread? = null
-    private var watchdogHandler: Handler? = null
 
     private val secureTeardownRunnable = Runnable {
         hideSecureOverlay()
@@ -92,6 +96,43 @@ class ForegroundService : Service() {
         }
     }
 
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOffOrLocked = true
+                    mainHandler.removeCallbacks(transitionEvalRunnable)
+                    hideAllOverlaysAndResetSession()
+                }
+
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOffOrLocked = keyguardManager.isKeyguardLocked
+                    if (screenOffOrLocked) {
+                        mainHandler.removeCallbacks(transitionEvalRunnable)
+                        hideAllOverlaysAndResetSession()
+                    } else {
+                        checkHealthAndPermissions("SCREEN_STATE_ON")
+                        if (protectionEnabled && runtimeState == ProtectionRuntimeState.ACTIVE) {
+                            transientEvalUntilElapsedMs =
+                                SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
+                            scheduleEventDrivenEvaluation("SCREEN_ON_UNLOCKED", immediate = true)
+                        }
+                    }
+                }
+
+                Intent.ACTION_USER_PRESENT -> {
+                    screenOffOrLocked = false
+                    checkHealthAndPermissions("SCREEN_STATE_USER_PRESENT")
+                    if (protectionEnabled && runtimeState == ProtectionRuntimeState.ACTIVE) {
+                        transientEvalUntilElapsedMs =
+                            SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
+                        scheduleEventDrivenEvaluation("USER_PRESENT", immediate = true)
+                    }
+                }
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     private val systemDialogsReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -109,77 +150,75 @@ class ForegroundService : Service() {
                 ) {
                     forceRecentsMaskUntilElapsedMs =
                         SystemClock.elapsedRealtime() + RECENTS_SIGNAL_GRACE_MS
-                    fastPollingUntilElapsedMs =
-                        SystemClock.elapsedRealtime() + FAST_POLL_AFTER_SWITCH_WINDOW_MS
-
-                    mainHandler.removeCallbacks(pollRunnable)
-                    mainHandler.post(pollRunnable)
+                    transientEvalUntilElapsedMs =
+                        SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
+                    scheduleEventDrivenEvaluation("RECENTS_DIALOG", immediate = true)
                 }
             } else if (isHomeTrigger) {
                 forceRecentsMaskUntilElapsedMs = 0L
-                fastPollingUntilElapsedMs =
-                    SystemClock.elapsedRealtime() + FAST_POLL_AFTER_SWITCH_WINDOW_MS
-
-                mainHandler.removeCallbacks(pollRunnable)
-                mainHandler.post(pollRunnable)
+                transientEvalUntilElapsedMs =
+                    SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
+                scheduleEventDrivenEvaluation("HOME_DIALOG", immediate = true)
             }
         }
     }
 
-    private val pollRunnable = object : Runnable {
+    // Runs only during active transient switch/recents/exit-confirm windows;
+    // stops completely once foreground state settles (no 80ms continuous idle polling).
+    private val transitionEvalRunnable: Runnable = object : Runnable {
         override fun run() {
             WatchdogRecoveryManager.markHeartbeat()
-            val shouldFastPoll = runCatching { handlePollingTick("POLL_TICK") }
+            val continueFollowUp = runCatching { evaluateProtectionNow("EVENT_FOLLOW_UP") }
                 .getOrElse { throwable ->
-                    Log.e(TAG, "Recoverable error in polling tick", throwable)
+                    Log.e(TAG, "Recoverable error in transition evaluation", throwable)
                     SecurityLogger.log(
                         this@ForegroundService,
                         SecurityEvent(
                             eventType = SecurityEventType.PROTECTION_UNAVAILABLE,
                             severity = SecurityEventSeverity.WARNING,
-                            title = "Polling Loop Recovered",
+                            title = "Transition Evaluation Recovered",
                             details = "Recovered from ${throwable.javaClass.simpleName}: ${throwable.message ?: "Internal error"}"
                         )
                     )
-                    runCatching {
-                        detector = ForegroundAppDetector(applicationContext)
-                    }
+                    runCatching { detector = ForegroundAppDetector(applicationContext) }
                     false
                 }
 
-            val nextDelay = when {
-                runtimeState != ProtectionRuntimeState.ACTIVE -> PAUSED_POLL_INTERVAL_MS
-                shouldFastPoll -> ACTIVE_POLL_INTERVAL_MS
-                else -> IDLE_POLL_INTERVAL_MS
-            }
-            mainHandler.postDelayed(this, nextDelay)
-        }
-    }
-
-    private val inServiceWatchdogRunnable = object : Runnable {
-        override fun run() {
-            if (protectionEnabled && runtimeState == ProtectionRuntimeState.ACTIVE) {
-                if (WatchdogRecoveryManager.isMonitoringStalled(WatchdogRecoveryManager.STALL_THRESHOLD_MS)) {
-                    val stallSec = WatchdogRecoveryManager.getStallDurationMs() / 1000
-                    Log.w(TAG, "In-service watchdog detected stalled polling loop (${stallSec}s)")
-                    WatchdogRecoveryManager.recordRecoveryAttempt(
-                        this@ForegroundService,
-                        "In-service watchdog detected stalled polling loop (${stallSec}s inactive)"
-                    )
-                    mainHandler.removeCallbacks(pollRunnable)
-                    mainHandler.post(pollRunnable)
+            if (continueFollowUp && protectionEnabled && runtimeState == ProtectionRuntimeState.ACTIVE && !screenOffOrLocked) {
+                val delayMs = if (multiWindowSlowTickActive &&
+                    !teardownScheduled &&
+                    !isRecentsOverrideActive &&
+                    sessionExitCandidateSinceElapsedMs == 0L &&
+                    !isTransientEvalWindowActive()
+                ) {
+                    MULTI_WINDOW_SLOW_TICK_INTERVAL_MS
                 } else {
-                    WatchdogRecoveryManager.checkAndRecordStableRun(this@ForegroundService)
+                    TRANSITION_FOLLOW_UP_INTERVAL_MS
                 }
+                mainHandler.postDelayed(this, delayMs)
             }
-            watchdogHandler?.postDelayed(this, IN_SERVICE_WATCHDOG_CHECK_INTERVAL_MS)
         }
     }
 
-    private val healthCheckRunnable = object : Runnable {
+    // Light 60s maintenance check (active only while protectionEnabled == true).
+    private val periodicHealthCheckRunnable = object : Runnable {
         override fun run() {
-            checkHealthAndPermissions("PERIODIC_HEALTH_CHECK")
-            mainHandler.postDelayed(this, HEALTH_CHECK_INTERVAL_MS)
+            if (protectionEnabled) {
+                WatchdogRecoveryManager.markHeartbeat()
+                checkHealthAndPermissions("PERIODIC_HEALTH_CHECK")
+                ProcessDiagnosticsTracker.recordHeartbeat(
+                    context = applicationContext,
+                    protectionEnabled = true,
+                    runtimeStateName = runtimeState.name
+                )
+                if (runtimeState == ProtectionRuntimeState.ACTIVE) {
+                    WatchdogRecoveryManager.checkAndRecordStableRun(this@ForegroundService)
+                    if (secureActive) {
+                        evaluateProtectionNow("PERIODIC_INTEGRITY_CHECK")
+                    }
+                }
+                mainHandler.postDelayed(this, HEALTH_CHECK_INTERVAL_MS)
+            }
         }
     }
 
@@ -195,20 +234,44 @@ class ForegroundService : Service() {
         activeInstance = this
         repository = AppRepository(applicationContext)
 
-        // Eliminate any leftover views from a prior lifecycle before initializing state.
         SecureAccessibilityService.hideAllOverlays()
         resetRuntimeOverlaySessionState()
         lastUsageGranted = null
         lastAccessibilitySettingsEnabled = null
         lastAccessibilityConnected = null
 
+        val previousHeartbeat = ProcessDiagnosticsTracker.readPersistedHeartbeat(this)
+        val wasUnclean = ProcessDiagnosticsTracker.isLastShutdownUnclean(this)
+        ProcessDiagnosticsTracker.collectAndLogHistoricalProcessExits(this)
+
         WatchdogRecoveryManager.markServiceStarted()
         val wasServiceMarkedEnabled = repository.isServiceEnabled()
-        if (wasServiceMarkedEnabled) {
+        if (wasServiceMarkedEnabled && repository.isProtectionEnabled() && !repository.isUserStoppedService()) {
             WatchdogRecoveryManager.recordRecoveryAttempt(
                 this,
                 "Service recreated by Android runtime (START_STICKY recovery)"
             )
+            if (wasUnclean &&
+                previousHeartbeat != null &&
+                previousHeartbeat.lastAlertedHeartbeatMs != previousHeartbeat.lastHeartbeatWallTimeMs
+            ) {
+                val timeStr = ProtectionHealthWorker.formatInterruptionTime(
+                    previousHeartbeat.lastHeartbeatWallTimeMs
+                )
+                ProcessDiagnosticsTracker.markHeartbeatAlerted(
+                    this,
+                    previousHeartbeat.lastHeartbeatWallTimeMs
+                )
+                ProtectionAlertManager.showImmediateInterruptionAlert(
+                    context = this,
+                    title = getString(R.string.alert_protection_interrupted_title),
+                    details = getString(R.string.alert_protection_interrupted_time_details, timeStr),
+                    includeAccessibilityAction = !PermissionUtils.isAccessibilityServiceRunningInSystem(
+                        this,
+                        SecureAccessibilityService::class.java
+                    )
+                )
+            }
         } else {
             SecurityLogger.logServiceRestarted(
                 this,
@@ -220,13 +283,16 @@ class ForegroundService : Service() {
         detector = ForegroundAppDetector(applicationContext)
         inputMethodManager = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         keyguardManager = getSystemService(KeyguardManager::class.java)
+        powerManager = getSystemService(PowerManager::class.java)
+        screenOffOrLocked = !powerManager.isInteractive || keyguardManager.isKeyguardLocked
         protectionEnabled = repository.isProtectionEnabled()
 
-        scheduleWatchdog(this)
         runCatching { refreshEnabledImePackages() }
             .onFailure { Log.w(TAG, "Unable to refresh IME package list on create", it) }
         runCatching { registerSystemDialogsReceiver() }
             .onFailure { Log.w(TAG, "Unable to register system dialogs receiver", it) }
+        runCatching { registerScreenStateReceiver() }
+            .onFailure { Log.w(TAG, "Unable to register screen state receiver", it) }
         runCatching { registerWindowStateReceiver() }
             .onFailure { Log.w(TAG, "Unable to register window state receiver", it) }
         runCatching { registerAccessibilitySettingsObserver() }
@@ -234,32 +300,55 @@ class ForegroundService : Service() {
         runCatching { createNotificationChannel() }
             .onFailure { Log.w(TAG, "Unable to create notification channel", it) }
 
-        evaluateAndApplyHealthState("SERVICE_CREATE", notifyChange = false)
-        initInServiceWatchdog()
+        evaluateAndApplyHealthState("SERVICE_CREATE", notifyChange = false, notifyForeground = false)
+        ProcessDiagnosticsTracker.recordHeartbeat(
+            context = applicationContext,
+            protectionEnabled = protectionEnabled,
+            runtimeStateName = runtimeState.name,
+            forceImmediate = true
+        )
+
         UpdateNotificationManager.check(this)
         mainHandler.postDelayed(updateCheckRunnable, UPDATE_CHECK_INTERVAL_MS)
-        mainHandler.postDelayed(healthCheckRunnable, HEALTH_CHECK_INTERVAL_MS)
+        if (protectionEnabled) {
+            schedulePeriodicHealthCheck()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            setProtectionEnabledInternal(false)
+            repository.setUserStoppedService(true)
+            setProtectionEnabledInternal(false, forceCleanShutdown = true)
+            ProtectionAlertManager.cancelAllAlerts(this)
+            ProtectionHealthWorker.cancel(this)
+            cancelWatchdog(this)
             stopSelf()
             return START_NOT_STICKY
         }
 
         val startResult = runCatching {
             when (intent?.action) {
+                ACTION_REPOST_NOTIFICATION -> {
+                    protectionEnabled = repository.isProtectionEnabled()
+                    evaluateAndApplyHealthState("REPOST_NOTIFICATION", notifyChange = false, notifyForeground = false)
+                    updateForegroundNotification()
+                    repository.setServiceEnabled(true)
+                    return@runCatching START_STICKY
+                }
+
                 ACTION_TOGGLE_PROTECTION -> {
+                    repository.setUserStoppedService(false)
                     setProtectionEnabledInternal(!repository.isProtectionEnabled())
                 }
 
                 ACTION_SET_PROTECTION -> {
+                    repository.setUserStoppedService(false)
                     val enabled = intent.getBooleanExtra(EXTRA_PROTECTION_ENABLED, true)
                     setProtectionEnabledInternal(enabled)
                 }
 
                 ACTION_RECOVER_SERVICE -> {
+                    repository.setUserStoppedService(false)
                     val reason = intent.getStringExtra(EXTRA_RECOVERY_REASON) ?: "Watchdog self-recovery"
                     Log.i(TAG, "Recovering service: $reason")
                     WatchdogRecoveryManager.markHeartbeat()
@@ -268,13 +357,15 @@ class ForegroundService : Service() {
                 }
 
                 else -> {
-                    // Preserve user preference if restarted without an explicit action.
                     protectionEnabled = repository.isProtectionEnabled()
                 }
             }
 
-            // Always evaluate health synchronously before displaying notification or polling.
-            val currentState = evaluateAndApplyHealthState("START_COMMAND", notifyChange = true)
+            val currentState = evaluateAndApplyHealthState(
+                "START_COMMAND",
+                notifyChange = true,
+                notifyForeground = false
+            )
             if (protectionEnabled &&
                 currentState != ProtectionRuntimeState.ACTIVE &&
                 SecureAccessibilityService.isServiceConnected() &&
@@ -285,12 +376,19 @@ class ForegroundService : Service() {
 
             updateForegroundNotification()
             repository.setServiceEnabled(true)
-            scheduleWatchdog(this)
-            fastPollingUntilElapsedMs =
-                SystemClock.elapsedRealtime() + FAST_POLL_AFTER_SWITCH_WINDOW_MS
 
-            mainHandler.removeCallbacks(pollRunnable)
-            mainHandler.post(pollRunnable)
+            if (protectionEnabled) {
+                scheduleWatchdog(this)
+                ProtectionHealthWorker.schedule(this)
+                schedulePeriodicHealthCheck()
+                transientEvalUntilElapsedMs =
+                    SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
+                scheduleEventDrivenEvaluation("START_COMMAND", immediate = true)
+            } else {
+                cancelWatchdog(this)
+                ProtectionHealthWorker.cancel(this)
+                cancelPeriodicHealthCheck()
+            }
 
             START_STICKY
         }.getOrElse { throwable ->
@@ -303,49 +401,71 @@ class ForegroundService : Service() {
         return startResult
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.e(TAG, "Foreground service timeout triggered by OS (fgsType=$fgsType)")
+        SecurityLogger.logProtectionUnavailable(
+            this,
+            "Android system foreground service timeout (fgsType=$fgsType)"
+        )
+        ProcessDiagnosticsTracker.recordHeartbeat(
+            context = applicationContext,
+            protectionEnabled = repository.isProtectionEnabled(),
+            runtimeStateName = "FGS_TIMEOUT",
+            forceImmediate = true
+        )
+        ProtectionAlertManager.showImmediateInterruptionAlert(
+            context = this,
+            title = getString(R.string.alert_protection_interrupted_title),
+            details = getString(R.string.alert_fgs_timeout_details),
+            includeAccessibilityAction = false
+        )
+        hideAllOverlaysAndResetSession()
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (activeInstance === this) {
             activeInstance = null
         }
 
-        watchdogHandler?.removeCallbacks(inServiceWatchdogRunnable)
-        watchdogHandlerThread?.quitSafely()
-        watchdogHandlerThread = null
-        watchdogHandler = null
-
-        mainHandler.removeCallbacks(pollRunnable)
+        mainHandler.removeCallbacks(transitionEvalRunnable)
         mainHandler.removeCallbacks(secureTeardownRunnable)
-        mainHandler.removeCallbacks(healthCheckRunnable)
+        mainHandler.removeCallbacks(periodicHealthCheckRunnable)
         mainHandler.removeCallbacks(updateCheckRunnable)
         runCatching { unregisterReceiver(systemDialogsReceiver) }
+        runCatching { unregisterReceiver(screenStateReceiver) }
         runCatching { unregisterReceiver(windowStateReceiver) }
         runCatching { unregisterAccessibilitySettingsObserver() }
 
         hideAllOverlaysAndResetSession()
 
-        if (repository.isProtectionEnabled()) {
+        if (repository.isProtectionEnabled() && !repository.isUserStoppedService()) {
+            ProcessDiagnosticsTracker.recordHeartbeat(
+                context = applicationContext,
+                protectionEnabled = true,
+                runtimeStateName = runtimeState.name,
+                forceImmediate = true
+            )
             scheduleWatchdog(this)
         } else {
             cancelWatchdog(this)
+            ProcessDiagnosticsTracker.markCleanShutdown(this)
         }
         repository.setServiceEnabled(false)
         currentRuntimeState = ProtectionRuntimeState.INACTIVE
         currentAccessibilityStatus = AccessibilityStatus.DISABLED_IN_SETTINGS
     }
 
-    private fun initInServiceWatchdog() {
-        if (watchdogHandlerThread == null) {
-            val thread = HandlerThread("SS_WatchdogThread").apply { start() }
-            watchdogHandlerThread = thread
-            watchdogHandler = Handler(thread.looper)
-            watchdogHandler?.postDelayed(inServiceWatchdogRunnable, IN_SERVICE_WATCHDOG_CHECK_INTERVAL_MS)
-        }
-    }
-
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (repository.isProtectionEnabled()) {
+        if (repository.isProtectionEnabled() && !repository.isUserStoppedService()) {
+            ProcessDiagnosticsTracker.recordHeartbeat(
+                context = applicationContext,
+                protectionEnabled = true,
+                runtimeStateName = runtimeState.name,
+                forceImmediate = true
+            )
             scheduleWatchdog(this)
         }
     }
@@ -362,22 +482,47 @@ class ForegroundService : Service() {
 
         if (runtimeState != ProtectionRuntimeState.ACTIVE) return
 
-        if (detector.isRecentsVisible(pkg, cls)) {
-            if (protectionEnabled && repository.getProtectedPackages().isNotEmpty()) {
-                forceRecentsMaskUntilElapsedMs =
-                    SystemClock.elapsedRealtime() + RECENTS_SIGNAL_GRACE_MS
-            }
+        if (detector.isRecentsVisible(pkg, cls) &&
+            protectionEnabled &&
+            repository.getProtectedPackages().isNotEmpty()
+        ) {
+            forceRecentsMaskUntilElapsedMs =
+                SystemClock.elapsedRealtime() + RECENTS_SIGNAL_GRACE_MS
         }
-        fastPollingUntilElapsedMs =
-            SystemClock.elapsedRealtime() + FAST_POLL_AFTER_SWITCH_WINDOW_MS
+        transientEvalUntilElapsedMs =
+            SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
 
-        // Re-post pollRunnable directly so the continuous polling loop is never orphaned.
         Log.d(TAG, "Window transition from $source: pkg=$pkg, cls=$cls")
-        mainHandler.removeCallbacks(pollRunnable)
-        mainHandler.post(pollRunnable)
+        scheduleEventDrivenEvaluation(source, immediate = true)
     }
 
-    private fun handlePollingTick(eventSource: String = "POLL_TICK"): Boolean {
+    private fun handleWindowsChangedSignal() {
+        if (!protectionEnabled || runtimeState != ProtectionRuntimeState.ACTIVE) return
+        transientEvalUntilElapsedMs =
+            SystemClock.elapsedRealtime() + WINDOWS_CHANGED_FOLLOW_UP_WINDOW_MS
+        scheduleEventDrivenEvaluation("WINDOWS_CHANGED", immediate = true)
+    }
+
+    private fun scheduleEventDrivenEvaluation(source: String, immediate: Boolean) {
+        Log.v(TAG, "Scheduling event-driven evaluation [$source] immediate=$immediate")
+        mainHandler.removeCallbacks(transitionEvalRunnable)
+        if (immediate) {
+            mainHandler.post(transitionEvalRunnable)
+        } else {
+            mainHandler.postDelayed(transitionEvalRunnable, TRANSITION_FOLLOW_UP_INTERVAL_MS)
+        }
+    }
+
+    private fun schedulePeriodicHealthCheck() {
+        mainHandler.removeCallbacks(periodicHealthCheckRunnable)
+        mainHandler.postDelayed(periodicHealthCheckRunnable, HEALTH_CHECK_INTERVAL_MS)
+    }
+
+    private fun cancelPeriodicHealthCheck() {
+        mainHandler.removeCallbacks(periodicHealthCheckRunnable)
+    }
+
+    private fun evaluateProtectionNow(eventSource: String = "EVENT"): Boolean {
         protectionEnabled = repository.isProtectionEnabled()
 
         if (!protectionEnabled) {
@@ -389,14 +534,12 @@ class ForegroundService : Service() {
             return false
         }
 
-        // Fast check: if the accessibility service became disconnected or unhealthy, immediately evaluate & pause.
         if (!SecureAccessibilityService.isServiceHealthy()) {
             evaluateAndApplyHealthState(eventSource)
             hideAllOverlaysAndResetSession()
             return false
         }
 
-        // If protection was paused for accessibility, and everything is now ready, run idempotent recovery.
         val healthSnapshot = buildCurrentHealthSnapshot()
         if (ProtectionHealthStateMachine.shouldTriggerRecovery(
                 snapshot = healthSnapshot,
@@ -405,7 +548,7 @@ class ForegroundService : Service() {
                 lastRecoveredGeneration = lastRecoveredConnectionGeneration
             )
         ) {
-            recoverAfterAccessibilityReconnect("POLL_DETECTED_RECONNECT")
+            recoverAfterAccessibilityReconnect("EVENT_DETECTED_RECONNECT")
             return false
         }
 
@@ -414,15 +557,16 @@ class ForegroundService : Service() {
             return false
         }
 
-        if (keyguardManager.isKeyguardLocked) {
+        if (!powerManager.isInteractive || keyguardManager.isKeyguardLocked) {
+            screenOffOrLocked = true
+            multiWindowSlowTickActive = false
+            cancelDelayedTeardown()
             hideSecureOverlay()
             hideWatermark()
-            secureActive = false
-            currentSecureMode = null
-            isRecentsOverrideActive = false
-            lastRecentsActiveElapsedMs = 0L
-            return true
+            resetRuntimeOverlaySessionState()
+            return false
         }
+        screenOffOrLocked = false
 
         val nowElapsedMs = SystemClock.elapsedRealtime()
         val snapshot = detector.getForegroundSnapshot()
@@ -436,8 +580,12 @@ class ForegroundService : Service() {
             currentForeground != packageName
 
         if (currentForeground != lastForegroundPackage) {
-            Log.d(TAG, "Foreground app changed: $lastForegroundPackage -> $currentForeground (class=$currentClass, protected=$protectedPackages, enabled=$protectionEnabled)")
-            fastPollingUntilElapsedMs = nowElapsedMs + FAST_POLL_AFTER_SWITCH_WINDOW_MS
+            Log.d(
+                TAG,
+                "Foreground app changed: $lastForegroundPackage -> $currentForeground " +
+                    "(class=$currentClass, protected=$protectedPackages, enabled=$protectionEnabled)"
+            )
+            transientEvalUntilElapsedMs = nowElapsedMs + TRANSITION_WINDOW_MS
 
             if (currentlyActiveProtectedPackage != null && currentForeground != currentlyActiveProtectedPackage) {
                 val isIme = isImeForegroundPackage(currentForeground)
@@ -498,15 +646,56 @@ class ForegroundService : Service() {
         isRecentsOverrideActive = evaluation.updatedState.isRecentsOverrideActive
         lastRecentsActiveElapsedMs = evaluation.updatedState.lastRecentsActiveElapsedMs
 
-        val accessibilityReady = SecureAccessibilityService.instance?.isReadyForOverlay() == true
+        val service = SecureAccessibilityService.instance
+        val accessibilityReady = service?.isReadyForOverlay() == true
+        val multiWindowInfo = service?.getMultiWindowInfo()
+        val multiWindowProtected = evaluation.targetMode == null &&
+            accessibilityReady &&
+            multiWindowInfo?.isMultiWindowOrPip == true &&
+            detector.isProtectedPackageVisibleInMultiWindow(protectedPackages)
+        multiWindowSlowTickActive = multiWindowProtected
 
-        if (accessibilityReady && evaluation.targetMode != null) {
+        val targetMode = if (evaluation.targetMode != null) {
+            evaluation.targetMode
+        } else if (multiWindowProtected) {
+            SecureOverlayManager.Mode.TRANSPARENT
+        } else {
+            null
+        }
+
+        if (accessibilityReady && targetMode != null) {
             cancelDelayedTeardown()
-            val shown = showSecureOverlay(evaluation.targetMode)
+            if (secureActive && service != null && !service.isOverlayHealthy(targetMode)) {
+                Log.w(TAG, "Secure overlay failed runtime integrity check; rebuilding overlay")
+                SecurityLogger.log(
+                    this,
+                    SecurityEvent(
+                        eventType = SecurityEventType.PROTECTION_UNAVAILABLE,
+                        severity = SecurityEventSeverity.WARNING,
+                        title = "Overlay Integrity Self-Heal",
+                        details = "Detected detached or degraded secure window; rebuilding overlay automatically"
+                    )
+                )
+                service.cleanupOverlays()
+            }
+            val shown = showSecureOverlay(targetMode)
             if (shown) {
                 secureActive = true
+                overlaySelfHealAttempts = 0
             } else {
-                handleOverlayAttachFailure("Failed to attach trusted accessibility overlay")
+                overlaySelfHealAttempts += 1
+                if (overlaySelfHealAttempts >= MAX_OVERLAY_SELF_HEAL_ATTEMPTS) {
+                    handleOverlayAttachFailure("Failed to attach trusted accessibility overlay after retries")
+                } else {
+                    service?.cleanupOverlays()
+                    val retryShown = showSecureOverlay(targetMode)
+                    if (retryShown) {
+                        secureActive = true
+                        overlaySelfHealAttempts = 0
+                    } else {
+                        handleOverlayAttachFailure("Failed to attach trusted accessibility overlay")
+                    }
+                }
                 return false
             }
         } else if (!accessibilityReady || shouldBypassSystemWideProtection) {
@@ -531,21 +720,36 @@ class ForegroundService : Service() {
 
         handleWatermarkIfNeeded()
 
-        return evaluation.targetMode != null || secureActive ||
-            teardownScheduled || isFastPollingWindowActive()
+        // Only continue follow-up ticks during active transitions OR slower 400ms tick
+        // exclusively while a protected app is visible inside multi-window/PiP.
+        return multiWindowProtected ||
+            teardownScheduled ||
+            isRecentsOverrideActive ||
+            sessionExitCandidateSinceElapsedMs > 0L ||
+            isTransientEvalWindowActive()
     }
 
-    private fun setProtectionEnabledInternal(enabled: Boolean) {
+    private fun setProtectionEnabledInternal(
+        enabled: Boolean,
+        forceCleanShutdown: Boolean = false
+    ) {
         val prevEnabled = protectionEnabled
         protectionEnabled = enabled
         repository.setProtectionEnabled(enabled)
 
         if (enabled) {
+            repository.setUserStoppedService(false)
             recoveryErrorReason = null
+            overlaySelfHealAttempts = 0
+            ProtectionAlertManager.cancelAllAlerts(this)
             if (!prevEnabled) {
                 SecurityLogger.logProtectionEnabled(this, "Protection activated")
             }
-            val newState = evaluateAndApplyHealthState("USER_ENABLED")
+            val newState = evaluateAndApplyHealthState(
+                "USER_ENABLED",
+                notifyChange = true,
+                notifyForeground = false
+            )
             if (newState != ProtectionRuntimeState.ACTIVE &&
                 ProtectionHealthStateMachine.shouldTriggerRecovery(
                     snapshot = buildCurrentHealthSnapshot(),
@@ -556,19 +760,41 @@ class ForegroundService : Service() {
             ) {
                 recoverAfterAccessibilityReconnect("USER_ENABLED_RECOVERY")
             }
-            fastPollingUntilElapsedMs =
-                SystemClock.elapsedRealtime() + FAST_POLL_AFTER_SWITCH_WINDOW_MS
-            mainHandler.removeCallbacks(pollRunnable)
-            mainHandler.post(pollRunnable)
+            ProtectionHealthWorker.schedule(this)
+            scheduleWatchdog(this)
+            schedulePeriodicHealthCheck()
+            ProcessDiagnosticsTracker.recordHeartbeat(
+                context = applicationContext,
+                protectionEnabled = true,
+                runtimeStateName = runtimeState.name,
+                forceImmediate = true
+            )
+            transientEvalUntilElapsedMs =
+                SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
+            scheduleEventDrivenEvaluation("USER_ENABLED", immediate = true)
         } else {
             recoveryInProgress = false
             recoveryErrorReason = null
             lastRecoveredConnectionGeneration = 0L
+            overlaySelfHealAttempts = 0
+            ProtectionAlertManager.cancelAllAlerts(this)
+            ProtectionHealthWorker.cancel(this)
+            cancelWatchdog(this)
+            cancelPeriodicHealthCheck()
+            mainHandler.removeCallbacks(transitionEvalRunnable)
             if (prevEnabled) {
-                SecurityLogger.logProtectionDisabled(this, "Protection paused / deactivated")
+                SecurityLogger.logProtectionDisabled(
+                    this,
+                    if (forceCleanShutdown) "Service stopped by user" else "Protection paused / deactivated"
+                )
             }
             hideAllOverlaysAndResetSession()
-            evaluateAndApplyHealthState("USER_DISABLED")
+            ProcessDiagnosticsTracker.markCleanShutdown(this)
+            evaluateAndApplyHealthState(
+                if (forceCleanShutdown) "USER_STOPPED_SERVICE" else "USER_DISABLED",
+                notifyChange = true,
+                notifyForeground = false
+            )
         }
 
         updateForegroundNotification()
@@ -585,6 +811,7 @@ class ForegroundService : Service() {
         }
 
         recoveryErrorReason = null
+        overlaySelfHealAttempts = 0
         val snapshot = buildCurrentHealthSnapshot()
         if (!snapshot.protectionEnabled) {
             hideAllOverlaysAndResetSession()
@@ -601,7 +828,6 @@ class ForegroundService : Service() {
         ) {
             recoverAfterAccessibilityReconnect("ACCESSIBILITY_SERVICE_CONNECTED")
         } else {
-            // Setting observer hasn't caught up yet or recovery is already underway; keep paused until ready.
             evaluateAndApplyHealthState("ACCESSIBILITY_CONNECTED_AWAITING_READY")
         }
     }
@@ -616,22 +842,43 @@ class ForegroundService : Service() {
         recoveryErrorReason = null
         lastRecoveredConnectionGeneration = 0L
         hideAllOverlaysAndResetSession()
-        evaluateAndApplyHealthState("ACCESSIBILITY_DISCONNECTED")
+        val updatedState = evaluateAndApplyHealthState("ACCESSIBILITY_DISCONNECTED")
+        if (protectionEnabled && updatedState != ProtectionRuntimeState.ACTIVE) {
+            tryAutoReenableAndScheduleAlert(
+                title = getString(R.string.alert_accessibility_disconnected_title),
+                details = getString(R.string.alert_accessibility_disconnected_details)
+            )
+        }
+    }
+
+    private fun handleAccessibilityInterruptedEvent() {
+        Log.w(TAG, "Accessibility interrupt callback received; re-verifying health")
+        checkHealthAndPermissions("ACCESSIBILITY_INTERRUPTED")
+        if (protectionEnabled && runtimeState == ProtectionRuntimeState.ACTIVE) {
+            scheduleEventDrivenEvaluation("ACCESSIBILITY_INTERRUPTED", immediate = true)
+        }
     }
 
     private fun handleAccessibilitySettingsChanged() {
         val snapshot = buildCurrentHealthSnapshot()
         val currentGen = SecureAccessibilityService.connectionGeneration
 
-        // Idempotent no-op if already ACTIVE and healthy for the current connection generation.
         if (runtimeState == ProtectionRuntimeState.ACTIVE &&
             snapshot.protectionEnabled &&
             snapshot.accessibilityEnabledInSettings &&
             snapshot.accessibilityConnected &&
+            snapshot.accessibilityRunningInSystem &&
             snapshot.accessibilityInitializedHealthy &&
             lastRecoveredConnectionGeneration == currentGen
         ) {
             return
+        }
+
+        if (snapshot.protectionEnabled && !snapshot.accessibilityEnabledInSettings) {
+            tryAutoReenableAndScheduleAlert(
+                title = getString(R.string.alert_accessibility_disabled_title),
+                details = getString(R.string.alert_accessibility_disabled_details)
+            )
         }
 
         val updatedState = evaluateAndApplyHealthState("SETTINGS_OBSERVER")
@@ -646,12 +893,42 @@ class ForegroundService : Service() {
         }
     }
 
+    private fun tryAutoReenableAndScheduleAlert(title: String, details: String) {
+        if (!protectionEnabled || repository.isUserStoppedService()) return
+
+        if (repository.isAutoReenableAccessibilityEnabled()) {
+            val result = AccessibilityAutoReenableHelper.tryAutoReenable(
+                context = applicationContext,
+                expectedByProtection = true,
+                userEnabledFeature = true,
+                suppressedByAppToggle = appInitiatedAccessibilityToggle
+            )
+            if (result == AutoReenableResult.REENABLED) {
+                return
+            }
+        }
+
+        ProtectionAlertManager.scheduleDebouncedInterruptionAlert(
+            context = applicationContext,
+            title = title,
+            details = details,
+            userInitiatedChange = appInitiatedAccessibilityToggle,
+            includeAccessibilityAction = true
+        )
+    }
+
     private fun handleAccessibilityInitFailedEvent(reason: String) {
         Log.e(TAG, "Accessibility service initialization failed: $reason")
         recoveryInProgress = false
         recoveryErrorReason = reason
         hideAllOverlaysAndResetSession()
         evaluateAndApplyHealthState("ACCESSIBILITY_INIT_FAILED")
+        ProtectionAlertManager.scheduleDebouncedInterruptionAlert(
+            context = applicationContext,
+            title = getString(R.string.alert_protection_interrupted_title),
+            details = reason,
+            includeAccessibilityAction = true
+        )
     }
 
     private fun handleOverlayAttachFailure(reason: String) {
@@ -660,17 +937,14 @@ class ForegroundService : Service() {
         recoveryErrorReason = reason
         hideAllOverlaysAndResetSession()
         evaluateAndApplyHealthState("OVERLAY_ATTACH_FAILED")
+        ProtectionAlertManager.showImmediateInterruptionAlert(
+            context = applicationContext,
+            title = getString(R.string.alert_protection_interrupted_title),
+            details = reason,
+            includeAccessibilityAction = true
+        )
     }
 
-    /**
-     * Explicit 6-step recovery sequence when Accessibility reconnects:
-     * 1. Verify service instance is alive and connected.
-     * 2. Verify overlay managers are initialized and healthy.
-     * 3. Clean all stale overlay state and session tracking.
-     * 4. Reload saved configuration without modifying user preferences.
-     * 5. Restore protection and watermark overlays if ACTIVE.
-     * 6. Only then mark protection as ACTIVE; otherwise remain paused/ERROR and log failure.
-     */
     private fun recoverAfterAccessibilityReconnect(trigger: String) {
         if (recoveryInProgress) return
 
@@ -692,23 +966,18 @@ class ForegroundService : Service() {
         evaluateAndApplyHealthState("RECOVERY_START:$trigger")
 
         val result = runCatching {
-            // 1. Confirm the accessibility service instance is alive and connected.
             val service = SecureAccessibilityService.instance
             check(service != null && SecureAccessibilityService.isServiceConnected()) {
                 "Accessibility service is not connected"
             }
-
-            // 2. Confirm overlay managers are initialized and healthy.
             check(service.isReadyForOverlay()) {
                 SecureAccessibilityService.lastInitError ?: "Accessibility overlay managers are not ready"
             }
 
-            // 3. Remove any stale overlay state before restoring.
             hideAllOverlaysAndResetSession()
             service.cleanupOverlays()
             detector.resetLastConfirmedSnapshot()
 
-            // 4. Reconcile saved configuration without altering preferences.
             protectionEnabled = repository.isProtectionEnabled()
             check(protectionEnabled) { "Protection disabled during recovery" }
             check(PermissionUtils.isAccessibilityServiceEnabled(this, SecureAccessibilityService::class.java)) {
@@ -717,16 +986,16 @@ class ForegroundService : Service() {
             runCatching { refreshEnabledImePackages() }
             runCatching { detector.updateLauncherPackages() }
 
-            // 5 & 6. Validate permissions and mark ACTIVE only if healthy, then restore overlays.
             recoveryInProgress = false
             val evaluatedState = evaluateAndApplyHealthState("RECOVERY_VERIFIED")
             if (evaluatedState == ProtectionRuntimeState.ACTIVE) {
                 lastRecoveredConnectionGeneration = SecureAccessibilityService.connectionGeneration
-                fastPollingUntilElapsedMs =
-                    SystemClock.elapsedRealtime() + FAST_POLL_AFTER_SWITCH_WINDOW_MS
-                handlePollingTick("ACCESSIBILITY_RECOVERED")
-                mainHandler.removeCallbacks(pollRunnable)
-                mainHandler.post(pollRunnable)
+                overlaySelfHealAttempts = 0
+                ProtectionAlertManager.cancelAllAlerts(this)
+                transientEvalUntilElapsedMs =
+                    SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
+                evaluateProtectionNow("ACCESSIBILITY_RECOVERED")
+                scheduleEventDrivenEvaluation("ACCESSIBILITY_RECOVERED", immediate = false)
             }
         }
 
@@ -763,6 +1032,16 @@ class ForegroundService : Service() {
         )
         val a11yConnected = SecureAccessibilityService.isServiceConnected()
         val a11yHealthy = SecureAccessibilityService.isServiceHealthy()
+        val pastConnectGrace = a11yConnected &&
+            (SystemClock.elapsedRealtime() - SecureAccessibilityService.connectedElapsedMs) > A11Y_MANAGER_GRACE_MS
+        val a11yRunningInSystem = if (pastConnectGrace) {
+            PermissionUtils.isAccessibilityServiceRunningInSystem(
+                this,
+                SecureAccessibilityService::class.java
+            )
+        } else {
+            true
+        }
         val effectiveError = recoveryErrorReason ?: SecureAccessibilityService.lastInitError
         return ProtectionHealthSnapshot(
             protectionEnabled = protectionEnabled,
@@ -771,13 +1050,15 @@ class ForegroundService : Service() {
             accessibilityConnected = a11yConnected,
             accessibilityInitializedHealthy = a11yHealthy,
             recoveryInProgress = recoveryInProgress,
-            recoveryErrorReason = effectiveError
+            recoveryErrorReason = effectiveError,
+            accessibilityRunningInSystem = a11yRunningInSystem
         )
     }
 
     private fun evaluateAndApplyHealthState(
         trigger: String,
-        notifyChange: Boolean = true
+        notifyChange: Boolean = true,
+        notifyForeground: Boolean = true
     ): ProtectionRuntimeState {
         val snapshot = buildCurrentHealthSnapshot()
 
@@ -785,7 +1066,7 @@ class ForegroundService : Service() {
             logPermissionDeltas(
                 snapshot.usageAccessGranted,
                 snapshot.accessibilityEnabledInSettings,
-                snapshot.accessibilityConnected
+                snapshot.accessibilityConnected && snapshot.accessibilityRunningInSystem
             )
         }
 
@@ -802,6 +1083,10 @@ class ForegroundService : Service() {
             hideAllOverlaysAndResetSession()
         }
 
+        if (runtimeState == ProtectionRuntimeState.ACTIVE) {
+            ProtectionAlertManager.cancelAllAlerts(this)
+        }
+
         if (previousState != runtimeState || previousA11yStatus != accessibilityStatus) {
             Log.i(
                 TAG,
@@ -814,7 +1099,15 @@ class ForegroundService : Service() {
                 snapshot.recoveryErrorReason,
                 snapshot.usageAccessGranted
             )
-            updateForegroundNotification()
+            ProcessDiagnosticsTracker.recordHeartbeat(
+                context = applicationContext,
+                protectionEnabled = protectionEnabled,
+                runtimeStateName = runtimeState.name,
+                forceImmediate = true
+            )
+            if (notifyForeground) {
+                updateForegroundNotification()
+            }
             if (notifyChange) {
                 notifyProtectionStateChanged(protectionEnabled)
             }
@@ -864,7 +1157,7 @@ class ForegroundService : Service() {
             val detail = if (!a11yEnabledInSettings) {
                 "SecureScreen accessibility service was turned off"
             } else {
-                "SecureScreen accessibility service disconnected"
+                "SecureScreen accessibility service disconnected or unbound by OS"
             }
             SecurityLogger.logPermissionRevoked(this, "Accessibility Service", detail)
         } else if (prevA11yActive == false && a11yActiveNow) {
@@ -947,8 +1240,8 @@ class ForegroundService : Service() {
         teardownScheduled = false
     }
 
-    private fun isFastPollingWindowActive(): Boolean {
-        return SystemClock.elapsedRealtime() < fastPollingUntilElapsedMs
+    private fun isTransientEvalWindowActive(): Boolean {
+        return SystemClock.elapsedRealtime() < transientEvalUntilElapsedMs
     }
 
     @Suppress("DEPRECATION")
@@ -958,6 +1251,19 @@ class ForegroundService : Service() {
             registerReceiver(systemDialogsReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(systemDialogsReceiver, filter)
+        }
+    }
+
+    private fun registerScreenStateReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenStateReceiver, filter)
         }
     }
 
@@ -1065,6 +1371,7 @@ class ForegroundService : Service() {
         secureActive = false
         currentSecureMode = null
         teardownScheduled = false
+        multiWindowSlowTickActive = false
         protectedSessionActive = false
         isRecentsOverrideActive = false
         lastRecentsActiveElapsedMs = 0L
@@ -1072,6 +1379,7 @@ class ForegroundService : Service() {
     }
 
     private fun updateForegroundNotification() {
+        lastNotificationBuildElapsedMs = SystemClock.elapsedRealtime()
         startForeground(NOTIFICATION_ID, buildNotification())
     }
 
@@ -1178,16 +1486,17 @@ class ForegroundService : Service() {
         private const val CHANNEL_ID = "secure_screen_service_channel"
         private const val NOTIFICATION_ID = 4511
         private const val WATCHDOG_REQUEST_CODE = 4512
-        private const val IN_SERVICE_WATCHDOG_CHECK_INTERVAL_MS = 10_000L
-        private const val HEALTH_CHECK_INTERVAL_MS = 3_000L
-        private const val IDLE_POLL_INTERVAL_MS = 80L
-        private const val ACTIVE_POLL_INTERVAL_MS = 80L
-        private const val PAUSED_POLL_INTERVAL_MS = 1_000L
-        private const val FAST_POLL_AFTER_SWITCH_WINDOW_MS = 1_200L
+        private const val HEALTH_CHECK_INTERVAL_MS = 60_000L
+        private const val TRANSITION_FOLLOW_UP_INTERVAL_MS = 150L
+        private const val MULTI_WINDOW_SLOW_TICK_INTERVAL_MS = 400L
+        private const val TRANSITION_WINDOW_MS = 1_200L
+        private const val WINDOWS_CHANGED_FOLLOW_UP_WINDOW_MS = 400L
         private const val SECURE_TEARDOWN_DELAY_MS = 500L
         private const val RECENTS_SIGNAL_GRACE_MS = 1_500L
         private const val IME_PACKAGE_REFRESH_INTERVAL_MS = 10_000L
         private const val SESSION_EXIT_CONFIRM_MS = 1_500L
+        private const val A11Y_MANAGER_GRACE_MS = 2_000L
+        private const val MAX_OVERLAY_SELF_HEAL_ATTEMPTS = 2
         private const val UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
 
         private const val SYSTEM_DIALOG_REASON = "reason"
@@ -1199,6 +1508,8 @@ class ForegroundService : Service() {
             "com.securescreen.app.action.TOGGLE_PROTECTION"
         private const val ACTION_SET_PROTECTION =
             "com.securescreen.app.action.SET_PROTECTION"
+        private const val ACTION_REPOST_NOTIFICATION =
+            "com.securescreen.app.action.REPOST_NOTIFICATION"
         const val ACTION_RECOVER_SERVICE = "com.securescreen.app.action.RECOVER_SERVICE"
         private const val ACTION_WATCHDOG = "com.securescreen.app.action.WATCHDOG"
         const val ACTION_PROTECTION_STATE_CHANGED =
@@ -1242,6 +1553,20 @@ class ForegroundService : Service() {
             }
         }
 
+        fun onAccessibilityInterrupted() {
+            val service = activeInstance ?: return
+            service.mainHandler.post {
+                service.handleAccessibilityInterruptedEvent()
+            }
+        }
+
+        fun onAccessibilitySettingsObserved() {
+            val service = activeInstance ?: return
+            service.mainHandler.post {
+                service.handleAccessibilitySettingsChanged()
+            }
+        }
+
         fun onAccessibilityWindowChanged(pkg: String, cls: String?) {
             val service = activeInstance ?: return
             service.mainHandler.post {
@@ -1249,8 +1574,35 @@ class ForegroundService : Service() {
             }
         }
 
+        fun onAccessibilityWindowsChanged() {
+            val service = activeInstance ?: return
+            service.mainHandler.post {
+                service.handleWindowsChangedSignal()
+            }
+        }
+
         fun start(context: Context) {
             val intent = Intent(context, ForegroundService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun repostNotification(context: Context) {
+            val service = activeInstance
+            if (service != null) {
+                service.mainHandler.post {
+                    service.protectionEnabled = service.repository.isProtectionEnabled()
+                    service.evaluateAndApplyHealthState(
+                        "REPOST_NOTIFICATION_INPROC",
+                        notifyChange = false,
+                        notifyForeground = false
+                    )
+                    service.updateForegroundNotification()
+                }
+                return
+            }
+            val intent = Intent(context, ForegroundService::class.java).apply {
+                action = ACTION_REPOST_NOTIFICATION
+            }
             ContextCompat.startForegroundService(context, intent)
         }
 
@@ -1276,6 +1628,10 @@ class ForegroundService : Service() {
             context.startService(intent)
         }
 
+        /**
+         * Modest background wakeup using inexact alarms (avoids battery-heavy 60s exact alarms
+         * and Android 14+ exact alarm restrictions).
+         */
         fun scheduleWatchdog(context: Context) {
             val alarmManager =
                 context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -1291,33 +1647,14 @@ class ForegroundService : Service() {
             val intervalMs = WatchdogRecoveryManager.getNextWatchdogInterval(context)
             val triggerAtMs = SystemClock.elapsedRealtime() + intervalMs
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                !alarmManager.canScheduleExactAlarms()
-            ) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setAndAllowWhileIdle(
-                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                        triggerAtMs,
-                        pendingIntent
-                    )
-                } else {
-                    alarmManager.set(
-                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                        triggerAtMs,
-                        pendingIntent
-                    )
-                }
-                return
-            }
-
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(
+                alarmManager.setAndAllowWhileIdle(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
                     triggerAtMs,
                     pendingIntent
                 )
             } else {
-                alarmManager.setExact(
+                alarmManager.set(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
                     triggerAtMs,
                     pendingIntent

@@ -191,6 +191,67 @@ class ForegroundAppDetector(
         return getForegroundSnapshot().packageName
     }
 
+    internal data class LifecycleSample(
+        val packageName: String,
+        val eventType: Int,
+        val timestamp: Long
+    )
+
+    fun isProtectedPackageVisibleInMultiWindow(protectedPackages: Set<String>): Boolean {
+        if (protectedPackages.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        val manager = usageStatsManager ?: return false
+        val samples = runCatching {
+            val events = manager.queryEvents(now - MULTI_WINDOW_LOOKBACK_MS, now)
+            val collected = mutableListOf<LifecycleSample>()
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                if (pkg in protectedPackages) {
+                    collected.add(LifecycleSample(pkg, event.eventType, event.timeStamp))
+                }
+            }
+            collected
+        }.getOrDefault(emptyList())
+
+        return hasVisibleProtectedPackage(protectedPackages, samples)
+    }
+
+    internal fun hasVisibleProtectedPackage(
+        protectedPackages: Set<String>,
+        samples: List<LifecycleSample>
+    ): Boolean {
+        if (protectedPackages.isEmpty() || samples.isEmpty()) return false
+        val lastActiveByPkg = mutableMapOf<String, Long>()
+        val lastStoppedByPkg = mutableMapOf<String, Long>()
+
+        for (sample in samples) {
+            if (sample.packageName !in protectedPackages) continue
+            when (sample.eventType) {
+                EVENT_ACTIVITY_RESUMED -> {
+                    val prev = lastActiveByPkg[sample.packageName] ?: 0L
+                    if (sample.timestamp >= prev) {
+                        lastActiveByPkg[sample.packageName] = sample.timestamp
+                    }
+                }
+
+                EVENT_ACTIVITY_STOPPED,
+                EVENT_ACTIVITY_DESTROYED -> {
+                    val prev = lastStoppedByPkg[sample.packageName] ?: 0L
+                    if (sample.timestamp >= prev) {
+                        lastStoppedByPkg[sample.packageName] = sample.timestamp
+                    }
+                }
+            }
+        }
+
+        return lastActiveByPkg.any { (pkg, activeTs) ->
+            val stoppedTs = lastStoppedByPkg[pkg] ?: 0L
+            activeTs > stoppedTs
+        }
+    }
+
     fun isRecentsVisible(foregroundPackage: String?, foregroundClass: String?): Boolean {
         if (foregroundPackage.isNullOrBlank()) return false
 
@@ -258,8 +319,12 @@ class ForegroundAppDetector(
 
     companion object {
         private const val LOOKBACK_WINDOW_MS = 30_000L
+        private const val MULTI_WINDOW_LOOKBACK_MS = 10 * 60 * 1000L
         private const val ACCESSIBILITY_FRESHNESS_WINDOW_MS = 5_000L
         private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+        private const val EVENT_ACTIVITY_RESUMED = 1
+        private const val EVENT_ACTIVITY_STOPPED = 23
+        private const val EVENT_ACTIVITY_DESTROYED = 24
 
         private val RECENTS_HOST_PACKAGES = setOf(
             "com.google.android.apps.nexuslauncher",

@@ -18,6 +18,7 @@ class OverlayLifecycleIdempotencyTest {
         var addResult = true
         var throwOnRemove = false
         var autoAttachOnAdd = true
+        var healthyForDisplay = true
         val attachedViews = mutableSetOf<View>()
         val appliedModes = mutableListOf<SecureOverlayManager.Mode>()
         val postedActions = mutableListOf<() -> Unit>()
@@ -60,6 +61,10 @@ class OverlayLifecycleIdempotencyTest {
         }
 
         override fun isViewAttached(view: View): Boolean = view in attachedViews
+
+        override fun isViewHealthyForDisplay(view: View, requireSecureFlag: Boolean): Boolean {
+            return isViewAttached(view) && healthyForDisplay
+        }
 
         override fun createView(): View = View(null)
 
@@ -241,5 +246,53 @@ class OverlayLifecycleIdempotencyTest {
         manager.hide()
         manager.cleanup()
         assertFalse(manager.isShowing())
+    }
+
+    @Test
+    fun `secure overlay pending attach times out and rebuilds stale view`() {
+        var fakeClockMs = 1_000L
+        val backend = FakeOverlayBackend().apply { autoAttachOnAdd = false }
+        val manager = SecureOverlayManager(
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            backend,
+            elapsedRealtimeProvider = { fakeClockMs }
+        )
+
+        assertTrue(manager.show(SecureOverlayManager.Mode.TRANSPARENT))
+        assertTrue(manager.isShowing())
+        assertTrue(manager.isOverlayHealthy(SecureOverlayManager.Mode.TRANSPARENT))
+
+        // Before timeout -> still pending, no duplicate addView
+        fakeClockMs += SecureOverlayManager.PENDING_ATTACH_TIMEOUT_MS - 100L
+        assertTrue(manager.show(SecureOverlayManager.Mode.TRANSPARENT))
+        assertEquals(1, backend.addCount)
+
+        // Past timeout without attaching -> stale view cleaned up and rebuilt
+        fakeClockMs += 200L
+        assertFalse(manager.isShowing())
+        assertFalse(manager.isOverlayHealthy(SecureOverlayManager.Mode.TRANSPARENT))
+        assertTrue(manager.show(SecureOverlayManager.Mode.TRANSPARENT))
+        assertEquals(1, backend.removeCount)
+        assertEquals(2, backend.addCount)
+    }
+
+    @Test
+    fun `secure overlay detects degraded window integrity and rebuilds on show`() {
+        val backend = FakeOverlayBackend()
+        val manager = SecureOverlayManager(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, backend)
+
+        assertTrue(manager.show(SecureOverlayManager.Mode.TRANSPARENT))
+        assertTrue(manager.isOverlayHealthy(SecureOverlayManager.Mode.TRANSPARENT))
+
+        backend.healthyForDisplay = false
+        assertFalse(manager.isOverlayHealthy(SecureOverlayManager.Mode.TRANSPARENT))
+
+        backend.healthyForDisplay = true
+        backend.throwOnRemove = false
+        // Simulate failure during check before healthy toggles back:
+        backend.healthyForDisplay = false
+        assertTrue(manager.show(SecureOverlayManager.Mode.TRANSPARENT))
+        assertEquals(1, backend.removeCount)
+        assertEquals(2, backend.addCount)
     }
 }

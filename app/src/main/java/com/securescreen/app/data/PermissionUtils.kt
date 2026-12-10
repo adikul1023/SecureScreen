@@ -39,6 +39,8 @@ object PermissionUtils {
         return Settings.canDrawOverlays(context)
     }
 
+    fun isOverlayPermissionRequired(watermarkEnabled: Boolean): Boolean = watermarkEnabled
+
     fun hasNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
 
@@ -53,6 +55,13 @@ object PermissionUtils {
 
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         return powerManager.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun hasWriteSecureSettingsPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_SECURE_SETTINGS
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     fun isAccessibilityServiceEnabled(context: Context, serviceClass: Class<*>): Boolean {

@@ -114,6 +114,32 @@ class AppRepository(private val context: Context) {
         prefs.edit().putBoolean(KEY_AGGRESSIVE_MODE, enabled).apply()
     }
 
+    fun isUserStoppedService(): Boolean = prefs.getBoolean(KEY_USER_STOPPED_SERVICE, false)
+
+    fun setUserStoppedService(stopped: Boolean) {
+        prefs.edit().putBoolean(KEY_USER_STOPPED_SERVICE, stopped).apply()
+    }
+
+    fun isAutoReenableAccessibilityEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_REENABLE_ACCESSIBILITY, false)
+
+    fun setAutoReenableAccessibilityEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_REENABLE_ACCESSIBILITY, enabled).apply()
+    }
+
+    fun getAlertDebounceSeconds(): Int =
+        prefs.getInt(KEY_ALERT_DEBOUNCE_SECONDS, DEFAULT_ALERT_DEBOUNCE_SECONDS).coerceIn(0, 30)
+
+    fun setAlertDebounceSeconds(seconds: Int) {
+        prefs.edit().putInt(KEY_ALERT_DEBOUNCE_SECONDS, seconds.coerceIn(0, 30)).apply()
+    }
+
+    fun isBatteryPromptDismissed(): Boolean = prefs.getBoolean(KEY_BATTERY_PROMPT_DISMISSED, false)
+
+    fun setBatteryPromptDismissed(dismissed: Boolean) {
+        prefs.edit().putBoolean(KEY_BATTERY_PROMPT_DISMISSED, dismissed).apply()
+    }
+
     fun getSessionId(): String {
         val existing = prefs.getString(KEY_SESSION_ID, null)
         if (existing != null) return existing
@@ -132,6 +158,11 @@ class AppRepository(private val context: Context) {
         private const val KEY_WATERMARK_ENABLED = "watermark_enabled"
         private const val KEY_WATERMARK_OPACITY = "watermark_opacity"
         private const val KEY_AGGRESSIVE_MODE = "aggressive_mode"
+        private const val KEY_USER_STOPPED_SERVICE = "user_stopped_service"
+        private const val KEY_AUTO_REENABLE_ACCESSIBILITY = "auto_reenable_accessibility"
+        private const val KEY_ALERT_DEBOUNCE_SECONDS = "alert_debounce_seconds"
+        private const val KEY_BATTERY_PROMPT_DISMISSED = "battery_prompt_dismissed"
         private const val KEY_SESSION_ID = "session_id"
+        const val DEFAULT_ALERT_DEBOUNCE_SECONDS = 5
     }
 }
