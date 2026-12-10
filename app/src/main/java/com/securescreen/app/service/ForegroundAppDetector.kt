@@ -43,13 +43,16 @@ class ForegroundAppDetector(
     }
 
     fun updateFromAccessibility(packageName: String?, className: String?, timestampMs: Long = System.currentTimeMillis()) {
-        if (!packageName.isNullOrBlank()) {
-            val snapshot = ForegroundSnapshot(
-                packageName = packageName,
-                className = className,
-                timestamp = timestampMs
-            )
-            accessibilitySnapshot = snapshot
+        if (packageName.isNullOrBlank()) return
+        if (context != null && packageName == context.packageName) return
+
+        val snapshot = ForegroundSnapshot(
+            packageName = packageName,
+            className = className,
+            timestamp = timestampMs
+        )
+        accessibilitySnapshot = snapshot
+        if (packageName != SYSTEM_UI_PACKAGE && !isRecentsVisible(packageName, className)) {
             lastConfirmedSnapshot = snapshot
         }
     }
@@ -93,16 +96,35 @@ class ForegroundAppDetector(
     }
 
     fun getForegroundSnapshot(): ForegroundSnapshot {
-        val now = System.currentTimeMillis()
+        return getForegroundSnapshot(System.currentTimeMillis())
+    }
+
+    internal fun getForegroundSnapshot(
+        now: Long,
+        queriedUsageEvent: ForegroundSnapshot? = null
+    ): ForegroundSnapshot {
         val a11y = accessibilitySnapshot
+        val isA11yFresh = a11y != null && (now - a11y.timestamp) in 0 until ACCESSIBILITY_FRESHNESS_WINDOW_MS
         // If an accessibility event occurred within the last 5 seconds, use it as fast real-time ground truth.
         // AccessibilityService delivers window transitions in <5ms, whereas UsageStatsManager buffers events.
-        if (a11y != null && now - a11y.timestamp < ACCESSIBILITY_FRESHNESS_WINDOW_MS) {
-            lastConfirmedSnapshot = a11y
+        if (isA11yFresh && a11y != null) {
+            if (a11y.packageName != SYSTEM_UI_PACKAGE && !isRecentsVisible(a11y.packageName, a11y.className)) {
+                lastConfirmedSnapshot = a11y
+            }
             return a11y
         }
 
-        val manager = usageStatsManager ?: return a11y ?: lastConfirmedSnapshot
+        // Expire stale accessibility snapshots so they never stick across idle/home transitions.
+        if (a11y != null && !isA11yFresh) {
+            accessibilitySnapshot = null
+        }
+
+        if (queriedUsageEvent != null && !queriedUsageEvent.packageName.isNullOrBlank()) {
+            lastConfirmedSnapshot = queriedUsageEvent
+            return queriedUsageEvent
+        }
+
+        val manager = usageStatsManager ?: return lastConfirmedSnapshot
         return runCatching {
             val beginTime = now - LOOKBACK_WINDOW_MS
             val events = manager.queryEvents(beginTime, now)
@@ -126,11 +148,6 @@ class ForegroundAppDetector(
                 }
             }
 
-            if (a11y != null && a11y.timestamp >= mostRecentTime) {
-                lastConfirmedSnapshot = a11y
-                return@runCatching a11y
-            }
-
             if (!mostRecentPackage.isNullOrBlank()) {
                 val snapshot = ForegroundSnapshot(
                     packageName = mostRecentPackage,
@@ -139,10 +156,6 @@ class ForegroundAppDetector(
                 )
                 lastConfirmedSnapshot = snapshot
                 return@runCatching snapshot
-            }
-
-            if (a11y != null) {
-                return@runCatching a11y
             }
 
             // If queryEvents returned no new foreground transition in the lookback window,
@@ -170,7 +183,7 @@ class ForegroundAppDetector(
 
             lastConfirmedSnapshot
         }.getOrElse {
-            a11y ?: lastConfirmedSnapshot
+            lastConfirmedSnapshot
         }
     }
 

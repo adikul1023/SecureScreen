@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import com.securescreen.app.data.AppRepository
 import com.securescreen.app.data.PermissionUtils
+import com.securescreen.app.service.ForegroundService
 import com.securescreen.app.service.SecureAccessibilityService
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -98,6 +99,9 @@ object DiagnosticReportGenerator {
         val accessibilityGranted = runCatching {
             PermissionUtils.isAccessibilityServiceEnabled(appContext, SecureAccessibilityService::class.java)
         }.getOrDefault(false)
+        val accessibilityStatus = runCatching {
+            PermissionUtils.getAccessibilityStatus(appContext).name
+        }.getOrDefault("UNKNOWN")
         val notificationGranted = runCatching { PermissionUtils.hasNotificationPermission(appContext) }.getOrDefault(false)
         val batteryIgnored = runCatching { PermissionUtils.isIgnoringBatteryOptimizations(appContext) }.getOrDefault(false)
         val exactAlarmAllowed = runCatching {
@@ -137,6 +141,7 @@ object DiagnosticReportGenerator {
         sb.appendLine("------------------- CURRENT APP CONFIGURATION -------------------")
         sb.appendLine("Service Enabled: $serviceEnabled")
         sb.appendLine("Protection Enabled: $protectionEnabled")
+        sb.appendLine("Runtime State: ${ForegroundService.currentRuntimeState.name}")
         sb.appendLine("Protection Mode: ${if (aggressiveMode) "System-Wide" else "App-Specific ($protectedCount apps protected)"}")
         sb.appendLine("Watermark Overlay: ${if (watermarkEnabled) "Enabled ($watermarkOpacity%)" else "Disabled"}")
         sb.appendLine("Auto-Start on Boot: $autoStartBoot")
@@ -144,7 +149,8 @@ object DiagnosticReportGenerator {
         sb.appendLine("------------------- PERMISSIONS STATUS -------------------------")
         sb.appendLine("Usage Access:              ${if (usageGranted) "GRANTED" else "REVOKED / MISSING"}")
         sb.appendLine("Overlay Permission:        ${if (overlayGranted) "GRANTED" else "NOT GRANTED"}")
-        sb.appendLine("Accessibility Service:     ${if (accessibilityGranted) "ENABLED" else "DISABLED"}")
+        sb.appendLine("Accessibility Setting:     ${if (accessibilityGranted) "ENABLED" else "DISABLED"}")
+        sb.appendLine("Accessibility Live Status: $accessibilityStatus")
         sb.appendLine("Notification Permission:   ${if (notificationGranted) "GRANTED" else "NOT GRANTED"}")
         sb.appendLine("Battery Optimization:      ${if (batteryIgnored) "EXEMPTED (Ignored)" else "RESTRICTED"}")
         sb.appendLine("Exact Alarm Permission:    ${if (exactAlarmAllowed) "ALLOWED" else "RESTRICTED"}")

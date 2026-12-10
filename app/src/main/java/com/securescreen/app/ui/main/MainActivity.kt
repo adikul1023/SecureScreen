@@ -21,7 +21,11 @@ import com.securescreen.app.data.AppRepository
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.UpdateNotificationManager
 import com.securescreen.app.databinding.ActivityMainBinding
+import com.securescreen.app.service.AccessibilityStatus
 import com.securescreen.app.service.ForegroundService
+import com.securescreen.app.service.ProtectionHealthSnapshot
+import com.securescreen.app.service.ProtectionHealthStateMachine
+import com.securescreen.app.service.ProtectionRuntimeState
 import com.securescreen.app.service.SecureAccessibilityService
 import com.securescreen.app.ui.protectedapps.ProtectedAppsActivity
 import com.securescreen.app.ui.permissions.PermissionsActivity
@@ -175,15 +179,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderStatus(enabled: Boolean) {
-        val statusTextRes = if (enabled) R.string.status_active else R.string.status_inactive
-        val statusColor = if (enabled) R.color.status_active else R.color.status_inactive
+        val runtimeState = if (!enabled) {
+            ProtectionRuntimeState.INACTIVE
+        } else if (ForegroundService.isRunning()) {
+            ForegroundService.currentRuntimeState
+        } else {
+            val a11yStatus = PermissionUtils.getAccessibilityStatus(this)
+            ProtectionHealthStateMachine.evaluate(
+                ProtectionHealthSnapshot(
+                    protectionEnabled = true,
+                    usageAccessGranted = PermissionUtils.hasUsageStatsPermission(this),
+                    accessibilityEnabledInSettings = a11yStatus != AccessibilityStatus.DISABLED_IN_SETTINGS,
+                    accessibilityConnected = SecureAccessibilityService.isServiceConnected(),
+                    accessibilityInitializedHealthy = SecureAccessibilityService.isServiceHealthy(),
+                    recoveryErrorReason = SecureAccessibilityService.lastInitError
+                )
+            ).runtimeState
+        }
+
+        val (statusTextRes, statusColor, statusSymbol) = when (runtimeState) {
+            ProtectionRuntimeState.ACTIVE ->
+                Triple(R.string.status_active, R.color.status_active, "●")
+            ProtectionRuntimeState.PAUSED_ACCESSIBILITY ->
+                Triple(R.string.status_paused_accessibility, R.color.warning_amber, "◐")
+            ProtectionRuntimeState.PAUSED_PERMISSIONS ->
+                Triple(R.string.status_paused_permissions, R.color.warning_amber, "◐")
+            ProtectionRuntimeState.RECOVERING ->
+                Triple(R.string.status_recovering, R.color.warning_amber, "◌")
+            ProtectionRuntimeState.ERROR ->
+                Triple(R.string.status_error, R.color.error_red, "!")
+            ProtectionRuntimeState.INACTIVE ->
+                Triple(R.string.status_inactive, R.color.status_inactive, "○")
+        }
+
         val modeTitleRes = if (repository.isAggressiveModeEnabled()) {
             R.string.systemwide_mode_title
         } else {
             R.string.app_specific_mode_title
         }
 
-        binding.statusValue.text = getString(statusTextRes)
         binding.statusValue.setTextColor(ContextCompat.getColor(this, statusColor))
         binding.currentModeValue.text = getString(modeTitleRes)
         binding.protectedAppsSummary.text = getString(
@@ -197,7 +231,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.statusValue.text = buildString {
-            append(if (enabled) "●" else "○")
+            append(statusSymbol)
             append(' ')
             append(getString(statusTextRes))
         }
@@ -206,10 +240,8 @@ class MainActivity : AppCompatActivity() {
     private fun renderPermissions() {
         val usageGranted = PermissionUtils.hasUsageStatsPermission(this)
         val batteryIgnored = PermissionUtils.isIgnoringBatteryOptimizations(this)
-        val accessibilityEnabled = PermissionUtils.isAccessibilityServiceEnabled(
-            this,
-            SecureAccessibilityService::class.java
-        )
+        val accessibilityStatus = PermissionUtils.getAccessibilityStatus(this)
+        val accessibilityHealthy = accessibilityStatus == AccessibilityStatus.CONNECTED_HEALTHY
         val notificationGranted = PermissionUtils.hasNotificationPermission(this)
         val exactAlarmAllowed = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             true
@@ -219,7 +251,7 @@ class MainActivity : AppCompatActivity() {
         val grantedCount = listOf(
             usageGranted,
             batteryIgnored,
-            accessibilityEnabled,
+            accessibilityHealthy,
             notificationGranted,
             exactAlarmAllowed
         ).count { it }
@@ -232,7 +264,7 @@ class MainActivity : AppCompatActivity() {
 
         applyStatusChip(binding.usageAccessChip, "Usage Access", usageGranted)
         applyStatusChip(binding.batteryOptimizationChip, "Battery", batteryIgnored)
-        applyStatusChip(binding.accessibilityChip, "Accessibility", accessibilityEnabled)
+        applyAccessibilityChip(binding.accessibilityChip, accessibilityStatus)
         applyStatusChip(binding.notificationChip, "Notifications", notificationGranted)
         applyStatusChip(binding.exactAlarmChip, "Exact Alarm", exactAlarmAllowed)
 
@@ -267,6 +299,21 @@ class MainActivity : AppCompatActivity() {
         } else {
             android.view.View.VISIBLE
         }
+    }
+
+    private fun applyAccessibilityChip(chip: Chip, status: AccessibilityStatus) {
+        val (text, colorRes) = when (status) {
+            AccessibilityStatus.CONNECTED_HEALTHY -> "✓ Accessibility" to R.color.status_active
+            AccessibilityStatus.CONNECTED_INITIALIZING -> "Accessibility (Starting)" to R.color.warning_amber
+            AccessibilityStatus.ENABLED_DISCONNECTED -> "Accessibility (Disconnected)" to R.color.warning_amber
+            AccessibilityStatus.CONNECTED_ERROR -> "Accessibility (Error)" to R.color.error_red
+            AccessibilityStatus.DISABLED_IN_SETTINGS -> "Accessibility" to R.color.text_secondary
+        }
+        chip.text = text
+        chip.isCheckable = false
+        chip.isClickable = false
+        chip.chipBackgroundColor = ContextCompat.getColorStateList(this, R.color.surface_container_high)
+        chip.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
     private fun applyStatusChip(chip: Chip, label: String, isPositive: Boolean) {
@@ -311,13 +358,21 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (!PermissionUtils.isAccessibilityServiceEnabled(this, SecureAccessibilityService::class.java)) {
+        val a11yStatus = PermissionUtils.getAccessibilityStatus(this)
+        if (a11yStatus == AccessibilityStatus.DISABLED_IN_SETTINGS) {
             Toast.makeText(this, R.string.accessibility_permission_required, Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return
         }
+        if (a11yStatus == AccessibilityStatus.ENABLED_DISCONNECTED ||
+            a11yStatus == AccessibilityStatus.CONNECTED_ERROR
+        ) {
+            Toast.makeText(this, R.string.accessibility_service_disconnected, Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            return
+        }
 
-        if (!PermissionUtils.canDrawOverlays(this)) {
+        if (repository.isWatermarkEnabled() && !PermissionUtils.canDrawOverlays(this)) {
             Toast.makeText(this, R.string.overlay_permission_required, Toast.LENGTH_LONG).show()
             startActivity(
                 Intent(

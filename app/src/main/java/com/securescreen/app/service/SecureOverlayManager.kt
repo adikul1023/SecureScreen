@@ -4,96 +4,246 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 
-class SecureOverlayManager(
-    private val context: Context,
-    private val windowTypeOverride: Int? = null
+internal interface OverlayWindowBackend {
+    fun isMainThread(): Boolean
+    fun postToMain(action: () -> Unit)
+    fun addView(view: View, params: WindowManager.LayoutParams, onDetached: () -> Unit): Boolean
+    fun removeView(view: View)
+    fun isViewAttached(view: View): Boolean
+    fun createView(): View
+    fun applyMode(view: View, mode: SecureOverlayManager.Mode)
+}
+
+class SecureOverlayManager internal constructor(
+    private val windowTypeOverride: Int?,
+    private val backend: OverlayWindowBackend
 ) {
+
+    constructor(
+        context: Context,
+        windowTypeOverride: Int? = null
+    ) : this(
+        windowTypeOverride = windowTypeOverride,
+        backend = AndroidOverlayWindowBackend(context)
+    )
 
     enum class Mode {
         TRANSPARENT,
         OPAQUE_MASK
     }
 
-    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var secureOverlayView: View? = null
     private var currentMode: Mode? = null
+    private var pendingAttach = false
+    private var cleanedUp = false
 
-    @Suppress("DEPRECATION")
-    fun show(mode: Mode) {
-        if (secureOverlayView == null) {
-            val view = View(context).apply {
+    fun show(mode: Mode): Boolean {
+        if (!backend.isMainThread()) {
+            Log.w(TAG, "show() called off main thread; dispatching to main looper")
+            backend.postToMain { show(mode) }
+            return false
+        }
+
+        cleanedUp = false
+
+        val existingView = secureOverlayView
+        if (existingView != null) {
+            if (pendingAttach || backend.isViewAttached(existingView)) {
+                if (currentMode != mode) {
+                    backend.applyMode(existingView, mode)
+                    currentMode = mode
+                }
+                return true
+            } else {
+                // View was detached externally (e.g. window token lost); clear stale reference first.
+                runCatching { backend.removeView(existingView) }
+                secureOverlayView = null
+                currentMode = null
+                pendingAttach = false
+            }
+        }
+
+        val view = backend.createView()
+        val windowType = windowTypeOverride ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        // Keep strictly non-focusable and non-touchable without FLAG_ALT_FOCUSABLE_IM or
+        // FLAG_NOT_TOUCH_MODAL so this security layer never participates in IME targeting.
+        @Suppress("DEPRECATION")
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            windowType,
+            SECURE_OVERLAY_WINDOW_FLAGS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+            }
+        }
+
+        pendingAttach = true
+        val added = backend.addView(view, params) {
+            pendingAttach = false
+            if (secureOverlayView === view) {
+                secureOverlayView = null
+                currentMode = null
+            }
+        }
+        if (!added) {
+            pendingAttach = false
+            secureOverlayView = null
+            currentMode = null
+            return false
+        }
+
+        if (backend.isViewAttached(view)) {
+            pendingAttach = false
+        }
+        secureOverlayView = view
+        backend.applyMode(view, mode)
+        currentMode = mode
+        return true
+    }
+
+    fun hide() {
+        if (!backend.isMainThread()) {
+            backend.postToMain { hide() }
+            return
+        }
+
+        pendingAttach = false
+        val view = secureOverlayView
+        if (view == null) {
+            currentMode = null
+            return
+        }
+
+        try {
+            runCatching { backend.removeView(view) }
+        } finally {
+            secureOverlayView = null
+            currentMode = null
+            pendingAttach = false
+        }
+    }
+
+    fun cleanup() {
+        if (!backend.isMainThread()) {
+            backend.postToMain { cleanup() }
+            return
+        }
+        hide()
+        cleanedUp = true
+    }
+
+    fun isShowing(): Boolean {
+        val view = secureOverlayView ?: return false
+        return pendingAttach || backend.isViewAttached(view)
+    }
+
+    fun getCurrentMode(): Mode? = currentMode
+
+    private class AndroidOverlayWindowBackend(
+        private val context: Context
+    ) : OverlayWindowBackend {
+        private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val attachListeners = mutableMapOf<View, View.OnAttachStateChangeListener>()
+
+        override fun isMainThread(): Boolean = Looper.myLooper() == Looper.getMainLooper()
+
+        override fun postToMain(action: () -> Unit) {
+            mainHandler.post(action)
+        }
+
+        override fun addView(
+            view: View,
+            params: WindowManager.LayoutParams,
+            onDetached: () -> Unit
+        ): Boolean {
+            val listener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    v.removeOnAttachStateChangeListener(this)
+                    attachListeners.remove(v)
+                    onDetached()
+                }
+            }
+            attachListeners[view] = listener
+            view.addOnAttachStateChangeListener(listener)
+
+            return runCatching {
+                windowManager.addView(view, params)
+                true
+            }.getOrElse {
+                view.removeOnAttachStateChangeListener(listener)
+                attachListeners.remove(view)
+                Log.e(TAG, "Failed to add secure overlay view", it)
+                false
+            }
+        }
+
+        override fun removeView(view: View) {
+            attachListeners.remove(view)?.let { view.removeOnAttachStateChangeListener(it) }
+            windowManager.removeViewImmediate(view)
+        }
+
+        override fun isViewAttached(view: View): Boolean = view.isAttachedToWindow
+
+        override fun createView(): View {
+            return View(context).apply {
                 isClickable = false
                 isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-
-            val windowType = windowTypeOverride ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                windowType,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_SECURE,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-
-            val added = runCatching {
-                windowManager.addView(view, params)
-                secureOverlayView = view
-                true
-            }.getOrElse {
-                android.util.Log.e("SecureOverlayManager", "Failed to add secure overlay view", it)
-                secureOverlayView = null
-                currentMode = null
-                false
-            }
-            if (!added) return
         }
 
-        if (currentMode != mode) {
-            applyMode(mode)
-            currentMode = mode
+        override fun applyMode(view: View, mode: Mode) {
+            when (mode) {
+                Mode.TRANSPARENT -> {
+                    // Keep a tiny alpha so SurfaceFlinger still composes this secure layer.
+                    view.setBackgroundColor(Color.argb(1, 0, 0, 0))
+                    view.alpha = 0.01f
+                }
+
+                Mode.OPAQUE_MASK -> {
+                    view.setBackgroundColor(Color.BLACK)
+                    view.alpha = 0.98f
+                }
+            }
         }
     }
 
-    fun hide() {
-        secureOverlayView?.let { view ->
-            runCatching { windowManager.removeView(view) }
-        }
-        secureOverlayView = null
-        currentMode = null
-    }
+    companion object {
+        private const val TAG = "SecureOverlayManager"
 
-    private fun applyMode(mode: Mode) {
-        val view = secureOverlayView ?: return
-
-        when (mode) {
-            Mode.TRANSPARENT -> {
-                // Keep a tiny alpha so SurfaceFlinger still composes this secure layer.
-                view.setBackgroundColor(Color.argb(1, 0, 0, 0))
-                view.alpha = 0.01f
-            }
-
-            Mode.OPAQUE_MASK -> {
-                view.setBackgroundColor(Color.BLACK)
-                view.alpha = 0.98f
-            }
-        }
+        @Suppress("DEPRECATION")
+        internal const val SECURE_OVERLAY_WINDOW_FLAGS =
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_SECURE
     }
 }

@@ -1,0 +1,4 @@
+Fix Accessibility pause/resume recovery when toggled manually or by automation scripts.
+Remove Accessibility overlay flags and IME inset interference breaking inline notification replies.
+Prevent duplicate overlay attachment races and stalled polling loops across window transitions.
+Improve third-party launcher and foreground detection accuracy while preserving user preferences.

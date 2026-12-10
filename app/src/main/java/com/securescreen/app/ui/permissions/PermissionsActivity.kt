@@ -17,6 +17,7 @@ import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.databinding.ActivityPermissionsBinding
+import com.securescreen.app.service.AccessibilityStatus
 
 class PermissionsActivity : AppCompatActivity() {
 
@@ -92,10 +93,8 @@ class PermissionsActivity : AppCompatActivity() {
     private fun refreshState() {
         val usageGranted = PermissionUtils.hasUsageStatsPermission(this)
         val notificationGranted = PermissionUtils.hasNotificationPermission(this)
-        val accessibilityGranted = PermissionUtils.isAccessibilityServiceEnabled(
-            this,
-            com.securescreen.app.service.SecureAccessibilityService::class.java
-        )
+        val accessibilityStatus = PermissionUtils.getAccessibilityStatus(this)
+        val accessibilityHealthy = accessibilityStatus == AccessibilityStatus.CONNECTED_HEALTHY
         val batteryIgnored = PermissionUtils.isIgnoringBatteryOptimizations(this)
 
         val exactAlarmAllowed = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -105,7 +104,7 @@ class PermissionsActivity : AppCompatActivity() {
         }
         updatePermissionChip(binding.usageAccessChip, "Usage Access", usageGranted, "Granted", "Not granted")
         updatePermissionChip(binding.notificationChip, "Notifications", notificationGranted, "Granted", "Not granted")
-        updatePermissionChip(binding.accessibilityChip, "Accessibility", accessibilityGranted, "Granted", "Not granted")
+        updateAccessibilityChip(binding.accessibilityChip, accessibilityStatus)
         updatePermissionChip(binding.batteryOptimizationChip, "Battery", batteryIgnored, "Ignored", "Restricted")
         updatePermissionChip(
             binding.exactAlarmChip,
@@ -118,7 +117,7 @@ class PermissionsActivity : AppCompatActivity() {
 
         binding.grantUsageAccessButton.visibility = if (usageGranted) android.view.View.GONE else android.view.View.VISIBLE
         binding.grantNotificationPermissionButton.visibility = if (notificationGranted) android.view.View.GONE else android.view.View.VISIBLE
-        binding.grantAccessibilityPermissionButton.visibility = if (accessibilityGranted) android.view.View.GONE else android.view.View.VISIBLE
+        binding.grantAccessibilityPermissionButton.visibility = if (accessibilityHealthy) android.view.View.GONE else android.view.View.VISIBLE
         binding.grantOverlayPermissionButton.visibility = if (PermissionUtils.canDrawOverlays(this)) android.view.View.GONE else android.view.View.VISIBLE
         binding.grantExactAlarmPermissionButton.visibility = if (exactAlarmAllowed == true) android.view.View.GONE else android.view.View.VISIBLE
         binding.openBatteryOptimizationButton.visibility = if (batteryIgnored) android.view.View.GONE else android.view.View.VISIBLE
@@ -185,6 +184,23 @@ class PermissionsActivity : AppCompatActivity() {
         }
 
         openBatteryOptimizationGuide()
+    }
+
+    private fun updateAccessibilityChip(chip: Chip, status: AccessibilityStatus) {
+        val (text, colorRes) = when (status) {
+            AccessibilityStatus.CONNECTED_HEALTHY -> "✓ Accessibility Connected" to R.color.status_active
+            AccessibilityStatus.CONNECTED_INITIALIZING -> "Accessibility Starting" to R.color.warning_amber
+            AccessibilityStatus.ENABLED_DISCONNECTED -> "Accessibility Disconnected" to R.color.warning_amber
+            AccessibilityStatus.CONNECTED_ERROR -> "Accessibility Error" to R.color.error_red
+            AccessibilityStatus.DISABLED_IN_SETTINGS -> "Accessibility Not granted" to R.color.text_secondary
+        }
+        chip.text = text
+        chip.isCheckable = false
+        chip.isClickable = false
+        chip.chipBackgroundColor = ColorStateList.valueOf(
+            ContextCompat.getColor(this, R.color.surface_container_high)
+        )
+        chip.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
     private fun updatePermissionChip(
