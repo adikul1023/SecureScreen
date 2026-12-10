@@ -1,12 +1,17 @@
 package com.securescreen.app.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.provider.Settings
 import android.view.View
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
@@ -18,6 +23,10 @@ import com.securescreen.app.data.log.DiagnosticReportGenerator
 import com.securescreen.app.data.log.ProcessDiagnosticsTracker
 import com.securescreen.app.data.log.SecurityLogDatabaseHelper
 import com.securescreen.app.databinding.ActivitySettingsBinding
+import com.securescreen.app.databinding.DialogWriteSecureSetupBinding
+import com.securescreen.app.service.ShizukuGrantResult
+import com.securescreen.app.service.WriteSecureSettingsSetupHelper
+import com.securescreen.app.service.WriteSecureSettingsState
 import com.google.android.material.slider.Slider
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
@@ -26,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.securescreen.app.data.UpdateChecker
+import rikka.shizuku.Shizuku
 
 class SettingsActivity : AppCompatActivity() {
 
@@ -33,6 +43,35 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var repository: AppRepository
     private var pendingEnableWatermarkAfterOverlayPermission = false
     private var isUpdatingWatermarkSwitch = false
+    private var isUpdatingAutoReenableSwitch = false
+    private var activeSetupDialog: AlertDialog? = null
+    private var activeSetupBinding: DialogWriteSecureSetupBinding? = null
+    private var awaitingShizukuPermission = false
+
+    private val shizukuPermissionListener =
+        Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+            if (requestCode != SHIZUKU_PERMISSION_REQUEST_CODE) return@OnRequestPermissionResultListener
+            awaitingShizukuPermission = false
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                executeGrantViaShizuku()
+            } else {
+                showSetupError(getString(R.string.write_secure_shizuku_denied))
+            }
+        }
+
+    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
+        refreshSetupDialogState()
+        updateReliabilityControlsState()
+    }
+
+    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        if (awaitingShizukuPermission) {
+            awaitingShizukuPermission = false
+            showSetupError(getString(R.string.write_secure_shizuku_binder_dead))
+        }
+        refreshSetupDialogState()
+        updateReliabilityControlsState()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,6 +82,24 @@ class SettingsActivity : AppCompatActivity() {
         setupToolbar()
         setupViews()
         setupListeners()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        runCatching {
+            Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+            Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
+            Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        runCatching {
+            Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+            Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
+            Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
+        }
     }
 
     override fun onResume() {
@@ -60,6 +117,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         updateOverlayPermissionState()
         updateReliabilityControlsState()
+        refreshSetupDialogState()
         checkForUpdates()
     }
 
@@ -141,11 +199,18 @@ class SettingsActivity : AppCompatActivity() {
         )
 
         binding.autoReenableSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingAutoReenableSwitch) return@setOnCheckedChangeListener
             if (isChecked && !PermissionUtils.hasWriteSecureSettingsPermission(this)) {
-                Toast.makeText(this, R.string.auto_reenable_permission_missing, Toast.LENGTH_LONG).show()
+                setAutoReenableSwitchChecked(false)
+                showWriteSecureSetupDialog()
+                return@setOnCheckedChangeListener
             }
             repository.setAutoReenableAccessibilityEnabled(isChecked)
             updateReliabilityControlsState()
+        }
+
+        binding.autoReenableSetupButton.setOnClickListener {
+            showWriteSecureSetupDialog()
         }
 
         binding.oemBatteryGuideButton.setOnClickListener {
@@ -206,26 +271,276 @@ class SettingsActivity : AppCompatActivity() {
         binding.grantOverlayPermissionButton.visibility = if (granted) View.GONE else View.VISIBLE
     }
 
+    private fun setAutoReenableSwitchChecked(checked: Boolean) {
+        if (binding.autoReenableSwitch.isChecked == checked) return
+        isUpdatingAutoReenableSwitch = true
+        try {
+            binding.autoReenableSwitch.isChecked = checked
+        } finally {
+            isUpdatingAutoReenableSwitch = false
+        }
+    }
+
     private fun updateReliabilityControlsState() {
         val debounceSec = repository.getAlertDebounceSeconds()
         binding.alertDebounceSlider.value = debounceSec.toFloat()
         updateAlertDebounceLabel(debounceSec)
 
-        binding.autoReenableSwitch.isChecked = repository.isAutoReenableAccessibilityEnabled()
-        val writeSecureGranted = PermissionUtils.hasWriteSecureSettingsPermission(this)
-        binding.autoReenablePermissionState.text = getString(
-            if (writeSecureGranted) {
-                R.string.auto_reenable_permission_granted
-            } else {
-                R.string.auto_reenable_permission_missing
-            }
-        )
+        val state = WriteSecureSettingsSetupHelper.detectState(this)
+        val granted = state == WriteSecureSettingsState.GRANTED
+        binding.autoReenableSwitch.isEnabled = granted
+        setAutoReenableSwitchChecked(granted && repository.isAutoReenableAccessibilityEnabled())
+        binding.autoReenableSetupButton.visibility = if (granted) View.GONE else View.VISIBLE
+
+        val statusTextRes = when (state) {
+            WriteSecureSettingsState.GRANTED -> R.string.auto_reenable_permission_granted
+            WriteSecureSettingsState.NOT_GRANTED_SHIZUKU_AVAILABLE ->
+                R.string.auto_reenable_status_shizuku_available
+            WriteSecureSettingsState.NOT_GRANTED_SHIZUKU_INSTALLED_NOT_RUNNING ->
+                R.string.auto_reenable_status_shizuku_stopped
+            WriteSecureSettingsState.NOT_GRANTED_NO_SHIZUKU ->
+                R.string.auto_reenable_status_no_shizuku
+        }
+        binding.autoReenablePermissionState.text = getString(statusTextRes)
         binding.autoReenablePermissionState.setTextColor(
             ContextCompat.getColor(
                 this,
-                if (writeSecureGranted) R.color.status_active else R.color.text_secondary
+                if (granted) R.color.status_active else R.color.text_secondary
             )
         )
+    }
+
+    private fun showWriteSecureSetupDialog() {
+        activeSetupDialog?.dismiss()
+        val dialogBinding = DialogWriteSecureSetupBinding.inflate(layoutInflater)
+        activeSetupBinding = dialogBinding
+
+        val adbCommand = WriteSecureSettingsSetupHelper.buildAdbGrantCommand(packageName)
+        dialogBinding.adbCommandText.text = adbCommand
+
+        dialogBinding.methodToggleGroup.check(R.id.adbTabButton)
+        updateMethodTabVisibility(dialogBinding, showAdb = true)
+
+        dialogBinding.methodToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            updateMethodTabVisibility(dialogBinding, showAdb = checkedId == R.id.adbTabButton)
+        }
+
+        dialogBinding.copyAdbCommandButton.setOnClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("ADB Grant Command", adbCommand))
+            Toast.makeText(this, R.string.write_secure_command_copied, Toast.LENGTH_SHORT).show()
+        }
+
+        dialogBinding.fallbackAdbButton.setOnClickListener {
+            dialogBinding.methodToggleGroup.check(R.id.adbTabButton)
+        }
+
+        dialogBinding.grantWithShizukuButton.setOnClickListener {
+            startShizukuGrantFlow(dialogBinding)
+        }
+
+        dialogBinding.openShizukuButton.setOnClickListener {
+            val launchIntent = WriteSecureSettingsSetupHelper.getShizukuLaunchIntent(this)
+            val launched = launchIntent != null && runCatching {
+                startActivity(launchIntent)
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                Toast.makeText(this, R.string.write_secure_open_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        dialogBinding.downloadShizukuGithubButton.setOnClickListener {
+            val opened = WriteSecureSettingsSetupHelper.openUrlWithFallback(
+                this,
+                WriteSecureSettingsSetupHelper.buildShizukuDownloadIntents(usePlayStore = false)
+            )
+            if (!opened) {
+                Toast.makeText(this, R.string.write_secure_open_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        dialogBinding.downloadShizukuPlayButton.setOnClickListener {
+            val opened = WriteSecureSettingsSetupHelper.openUrlWithFallback(
+                this,
+                WriteSecureSettingsSetupHelper.buildShizukuDownloadIntents(usePlayStore = true)
+            )
+            if (!opened) {
+                Toast.makeText(this, R.string.write_secure_open_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setView(dialogBinding.root)
+            .create()
+
+        dialogBinding.closeSetupDialogButton.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        dialog.setOnDismissListener {
+            awaitingShizukuPermission = false
+            activeSetupDialog = null
+            activeSetupBinding = null
+        }
+
+        activeSetupDialog = dialog
+        refreshSetupDialogState()
+        dialog.show()
+    }
+
+    private fun updateMethodTabVisibility(
+        dialogBinding: DialogWriteSecureSetupBinding,
+        showAdb: Boolean
+    ) {
+        dialogBinding.adbSection.visibility = if (showAdb) View.VISIBLE else View.GONE
+        dialogBinding.shizukuSection.visibility = if (showAdb) View.GONE else View.VISIBLE
+        if (showAdb) {
+            dialogBinding.fallbackAdbButton.visibility = View.GONE
+        }
+    }
+
+    private fun refreshSetupDialogState() {
+        val dialogBinding = activeSetupBinding ?: return
+        val state = WriteSecureSettingsSetupHelper.detectState(this)
+
+        when (state) {
+            WriteSecureSettingsState.GRANTED -> {
+                dialogBinding.setupFeedbackText.visibility = View.VISIBLE
+                dialogBinding.setupFeedbackText.text = getString(R.string.auto_reenable_permission_granted)
+                dialogBinding.setupFeedbackText.setTextColor(
+                    ContextCompat.getColor(this, R.color.status_active)
+                )
+                dialogBinding.fallbackAdbButton.visibility = View.GONE
+                dialogBinding.shizukuStatusHint.visibility = View.GONE
+                dialogBinding.grantWithShizukuButton.visibility = View.GONE
+                dialogBinding.openShizukuButton.visibility = View.GONE
+                dialogBinding.downloadShizukuGithubButton.visibility = View.GONE
+                dialogBinding.downloadShizukuPlayButton.visibility = View.GONE
+            }
+
+            WriteSecureSettingsState.NOT_GRANTED_SHIZUKU_AVAILABLE -> {
+                dialogBinding.shizukuStatusHint.visibility = View.GONE
+                dialogBinding.grantWithShizukuButton.visibility = View.VISIBLE
+                dialogBinding.grantWithShizukuButton.isEnabled = true
+                dialogBinding.grantWithShizukuButton.text =
+                    getString(R.string.write_secure_grant_with_shizuku)
+                dialogBinding.openShizukuButton.visibility = View.GONE
+                dialogBinding.downloadShizukuGithubButton.visibility = View.GONE
+                dialogBinding.downloadShizukuPlayButton.visibility = View.GONE
+            }
+
+            WriteSecureSettingsState.NOT_GRANTED_SHIZUKU_INSTALLED_NOT_RUNNING -> {
+                dialogBinding.shizukuStatusHint.visibility = View.VISIBLE
+                dialogBinding.shizukuStatusHint.text = getString(R.string.write_secure_shizuku_not_running)
+                dialogBinding.grantWithShizukuButton.visibility = View.GONE
+                dialogBinding.openShizukuButton.visibility = View.VISIBLE
+                dialogBinding.downloadShizukuGithubButton.visibility = View.GONE
+                dialogBinding.downloadShizukuPlayButton.visibility = View.GONE
+            }
+
+            WriteSecureSettingsState.NOT_GRANTED_NO_SHIZUKU -> {
+                dialogBinding.shizukuStatusHint.visibility = View.VISIBLE
+                dialogBinding.shizukuStatusHint.text = getString(R.string.write_secure_shizuku_not_installed)
+                dialogBinding.grantWithShizukuButton.visibility = View.GONE
+                dialogBinding.openShizukuButton.visibility = View.GONE
+                dialogBinding.downloadShizukuGithubButton.visibility = View.VISIBLE
+                dialogBinding.downloadShizukuPlayButton.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun startShizukuGrantFlow(dialogBinding: DialogWriteSecureSetupBinding) {
+        if (!WriteSecureSettingsSetupHelper.isShizukuBinderRunning()) {
+            showSetupError(getString(R.string.write_secure_shizuku_binder_dead))
+            refreshSetupDialogState()
+            return
+        }
+
+        dialogBinding.setupFeedbackText.visibility = View.GONE
+        dialogBinding.fallbackAdbButton.visibility = View.GONE
+        dialogBinding.grantWithShizukuButton.isEnabled = false
+        dialogBinding.grantWithShizukuButton.text = getString(R.string.write_secure_granting_shizuku)
+
+        if (WriteSecureSettingsSetupHelper.hasShizukuPermission()) {
+            executeGrantViaShizuku()
+        } else {
+            awaitingShizukuPermission = true
+            runCatching {
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+            }.onFailure { throwable ->
+                awaitingShizukuPermission = false
+                showSetupError(
+                    getString(
+                        R.string.write_secure_shizuku_command_failed,
+                        throwable.message ?: throwable.javaClass.simpleName
+                    )
+                )
+            }
+        }
+    }
+
+    private fun executeGrantViaShizuku() {
+        val dialogBinding = activeSetupBinding
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                WriteSecureSettingsSetupHelper.grantViaShizukuBlocking(packageName)
+            }
+            when (result) {
+                is ShizukuGrantResult.Success -> {
+                    val granted = PermissionUtils.hasWriteSecureSettingsPermission(this@SettingsActivity)
+                    if (granted) {
+                        updateReliabilityControlsState()
+                        refreshSetupDialogState()
+                    } else {
+                        showSetupError(
+                            getString(
+                                R.string.write_secure_shizuku_command_failed,
+                                "Permission check remained denied after command"
+                            )
+                        )
+                    }
+                }
+
+                is ShizukuGrantResult.PermissionDenied -> {
+                    showSetupError(getString(R.string.write_secure_shizuku_denied))
+                }
+
+                is ShizukuGrantResult.BinderDead -> {
+                    showSetupError(getString(R.string.write_secure_shizuku_binder_dead))
+                    refreshSetupDialogState()
+                }
+
+                is ShizukuGrantResult.CommandFailed -> {
+                    val detail = listOfNotNull(
+                        result.exitCode?.let { "exit $it" },
+                        result.stderr
+                    ).joinToString(": ").ifBlank { "unknown error" }
+                    showSetupError(getString(R.string.write_secure_shizuku_command_failed, detail))
+                }
+            }
+            if (dialogBinding != null &&
+                PermissionUtils.hasWriteSecureSettingsPermission(this@SettingsActivity).not()
+            ) {
+                dialogBinding.grantWithShizukuButton.isEnabled = true
+                dialogBinding.grantWithShizukuButton.text =
+                    getString(R.string.write_secure_grant_with_shizuku)
+            }
+        }
+    }
+
+    private fun showSetupError(message: String) {
+        val dialogBinding = activeSetupBinding ?: return
+        dialogBinding.setupFeedbackText.visibility = View.VISIBLE
+        dialogBinding.setupFeedbackText.text = message
+        dialogBinding.setupFeedbackText.setTextColor(
+            ContextCompat.getColor(this, R.color.error_red)
+        )
+        dialogBinding.fallbackAdbButton.visibility =
+            if (dialogBinding.adbSection.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        dialogBinding.grantWithShizukuButton.isEnabled = true
+        dialogBinding.grantWithShizukuButton.text = getString(R.string.write_secure_grant_with_shizuku)
     }
 
     private fun updateAlertDebounceLabel(seconds: Int) {
@@ -343,6 +658,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val SHIZUKU_PERMISSION_REQUEST_CODE = 5104
         private const val GITHUB_URL = "https://github.com/adikul1023/SecureScreen"
         private const val BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/adikul1023"
     }

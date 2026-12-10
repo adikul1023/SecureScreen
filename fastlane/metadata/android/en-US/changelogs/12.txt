@@ -1,0 +1,5 @@
+Add guided setup flow for opt-in Auto re-enable Accessibility (WRITE_SECURE_SETTINGS).
+Support copyable ADB grant instructions (including Android 11+ Wireless debugging guidance).
+Add direct Shizuku integration via rikka.shizuku API with Shevery manager compatibility.
+Pull Shizuku binder on-demand when started after SecureScreen and auto-refresh on resume.
+Keep Auto re-enable opt-in and disabled by default with MacroDroid automation warning.
