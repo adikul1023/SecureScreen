@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.LocaleHelper
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.log.SecurityLogger
 
@@ -423,10 +424,11 @@ class SecureAccessibilityService : AccessibilityService() {
                 )
             }
             if (!ForegroundService.isRunning()) {
+                val localizedContext = LocaleHelper.localizedContext(applicationContext)
                 ProtectionAlertManager.scheduleDebouncedInterruptionAlert(
                     context = applicationContext,
-                    title = getString(com.securescreen.app.R.string.alert_accessibility_disconnected_title),
-                    details = getString(com.securescreen.app.R.string.alert_accessibility_disconnected_details),
+                    title = localizedContext.getString(com.securescreen.app.R.string.alert_accessibility_disconnected_title),
+                    details = localizedContext.getString(com.securescreen.app.R.string.alert_accessibility_disconnected_details),
                     includeAccessibilityAction = true
                 )
             }
@@ -482,10 +484,11 @@ class SecureAccessibilityService : AccessibilityService() {
                     if (ForegroundService.isRunning()) {
                         ForegroundService.onAccessibilitySettingsObserved()
                     } else {
+                        val localizedContext = LocaleHelper.localizedContext(applicationContext)
                         ProtectionAlertManager.scheduleDebouncedInterruptionAlert(
                             context = applicationContext,
-                            title = getString(com.securescreen.app.R.string.alert_accessibility_disabled_title),
-                            details = getString(com.securescreen.app.R.string.alert_accessibility_disabled_details),
+                            title = localizedContext.getString(com.securescreen.app.R.string.alert_accessibility_disabled_title),
+                            details = localizedContext.getString(com.securescreen.app.R.string.alert_accessibility_disabled_details),
                             includeAccessibilityAction = true
                         )
                     }

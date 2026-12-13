@@ -73,10 +73,29 @@
     <string name="notification_text">Surveillance de l\'application au premier plan.</string>
     <string name="notification_text_active">La protection est active. Appuyez pour gérer les paramètres.</string>
     <string name="notification_text_paused">La protection est en pause. Utilisez le réglage rapide pour la reprendre.</string>
+    <string name="notification_text_paused_accessibility">Protection en pause : l\'accessibilité est désactivée. Réactivez-la pour reprendre automatiquement.</string>
+    <string name="notification_text_recovering">Reprise de la protection…</string>
+    <string name="notification_text_error">Protection en pause : échec de la récupération d\'accessibilité. Appuyez pour inspecter.</string>
+    <string name="notification_text_interrupted">Protection interrompue en raison d\'autorisations manquantes. Appuyez pour corriger.</string>
     <string name="notification_action_enable">Activer</string>
     <string name="notification_action_disable">Désactiver</string>
     <string name="notification_action_stop_service">Arrêter le service</string>
+    <string name="notification_action_accessibility">Accessibilité</string>
     <string name="stop_protection">Arrêter</string>
+    <string name="update_notification_channel_name">Mises à jour SecureScreen</string>
+    <string name="update_notification_title">Mise à jour SecureScreen disponible</string>
+    <string name="update_notification_text">La version %1$s est disponible. Appuyez pour voir la mise à jour.</string>
+
+    <string name="alert_notification_channel_name">Alertes de protection</string>
+    <string name="alert_notification_channel_description">Alertes prioritaires lorsqu\'Android désactive ou interrompt la protection.</string>
+    <string name="alert_action_diagnostics">Diagnostics</string>
+    <string name="alert_accessibility_disconnected_title">Protection SecureScreen interrompue</string>
+    <string name="alert_accessibility_disconnected_details">Le service d\'accessibilité s\'est déconnecté pendant que la protection était active. Appuyez pour reconnecter ou consulter les diagnostics.</string>
+    <string name="alert_accessibility_disabled_title">Accessibilité SecureScreen désactivée</string>
+    <string name="alert_accessibility_disabled_details">Android ou une automatisation a désactivé l\'accessibilité pour SecureScreen. Réactivez l\'accessibilité pour reprendre la protection.</string>
+    <string name="alert_protection_interrupted_title">La protection a été interrompue</string>
+    <string name="alert_protection_interrupted_time_details">La protection s\'est arrêtée de manière inattendue vers %1$s. Vérifiez la batterie / les applications en veille ou consultez les diagnostics.</string>
+    <string name="alert_fgs_timeout_details">Le service au premier plan a été arrêté suite à un délai dépassé d\'Android. Appuyez pour reprendre ou consulter les diagnostics.</string>
 
     <string name="settings_title">Paramètres</string>
     <string name="enable_watermark">Activer le filigrane</string>
@@ -97,4 +116,19 @@
     <string name="language_chinese_simplified">中文（简体）</string>
     <string name="language_spanish">Español</string>
     <string name="language_french">Français</string>
+    <string name="language_japanese">日本語</string>
+    <string name="update_available">Mise à jour disponible : %1$s</string>
+    <string name="install_update">Installer la mise à jour</string>
+    <string name="downloading_update">Téléchargement de la mise à jour…</string>
+    <string name="downloading_update_progress">Téléchargement de la mise à jour (%1$d%%)…</string>
+    <string name="installing_update_shizuku">Installation de la mise à jour via Shizuku…</string>
+    <string name="opening_android_installer">Ouverture du programme d\'installation Android…</string>
+    <string name="update_installed_shizuku">Mise à jour installée.</string>
+    <string name="update_download_failed_title">Échec du téléchargement de la mise à jour</string>
+    <string name="update_install_failed_title">Échec de l\'installation de la mise à jour</string>
+    <string name="update_unknown_sources_title">Autorisation requise</string>
+    <string name="update_unknown_sources_message">Autorisez SecureScreen à installer des applications inconnues dans les paramètres Android pour lancer le programme d\'installation.</string>
+    <string name="update_use_android_installer">Utiliser l\'installeur Android</string>
+    <string name="update_open_release_page">Ouvrir la page de version</string>
+    <string name="update_retry">Réessayer</string>
 </resources>

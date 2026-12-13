@@ -9,6 +9,7 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.LocaleHelper
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.log.PersistedHeartbeatState
 import com.securescreen.app.data.log.ProcessDiagnosticsTracker
@@ -49,14 +50,15 @@ class ProtectionHealthWorker(
                 heartbeat = heartbeat
             )
         ) {
+            val localizedCtx = LocaleHelper.localizedContext(ctx)
             val formattedTime = formatInterruptionTime(heartbeat?.lastHeartbeatWallTimeMs)
             heartbeat?.lastHeartbeatWallTimeMs?.let {
                 ProcessDiagnosticsTracker.markHeartbeatAlerted(ctx, it)
             }
             ProtectionAlertManager.showImmediateInterruptionAlert(
                 context = ctx,
-                title = ctx.getString(R.string.alert_protection_interrupted_title),
-                details = ctx.getString(R.string.alert_protection_interrupted_time_details, formattedTime),
+                title = localizedCtx.getString(R.string.alert_protection_interrupted_title),
+                details = localizedCtx.getString(R.string.alert_protection_interrupted_time_details, formattedTime),
                 includeAccessibilityAction = !a11yHealthy
             )
 

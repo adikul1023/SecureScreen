@@ -10,10 +10,15 @@ import java.net.URL
 data class UpdateInfo(
     val versionName: String,
     val versionCode: Long,
-    val sourceUrl: String
+    val sourceUrl: String,
+    val apkDownloadUrl: String? = null
 )
 
 object UpdateChecker {
+
+    private const val FDROID_PACKAGE_URL = "https://f-droid.org/packages/com.securescreen.app/"
+    private const val FDROID_API_URL = "https://f-droid.org/api/v1/packages/com.securescreen.app"
+    private const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/adikul1023/SecureScreen/releases/latest"
 
     fun check(context: Context): UpdateInfo? {
         val currentVersion = currentVersion(context)
@@ -21,21 +26,98 @@ object UpdateChecker {
     }
 
     private fun fetchFromFdroid(currentVersion: AppVersion): UpdateInfo? {
-        val json = getJson("https://f-droid.org/api/v1/packages/com.securescreen.app") ?: return null
-        val versionCode = json.optLong("suggestedVersionCode", 0L)
-        val versionName = json.optString("suggestedVersionName")
-        if (versionCode <= currentVersion.versionCode || versionName.isBlank()) return null
-        return UpdateInfo(versionName, versionCode, "https://f-droid.org/packages/com.securescreen.app/")
+        val json = getJson(FDROID_API_URL) ?: return null
+        return parseFdroidResponse(json, currentVersion.versionCode)
     }
 
     private fun fetchFromGitHub(currentVersion: AppVersion): UpdateInfo? {
-        val json = getJson("https://api.github.com/repos/adikul1023/SecureScreen/releases/latest") ?: return null
-        val versionName = json.optString("tag_name").removePrefix("v")
-        if (!isNewerVersion(versionName, currentVersion.versionName)) return null
+        val json = getJson(GITHUB_LATEST_RELEASE_API) ?: return null
+        return parseGitHubRelease(json, currentVersion.versionName)
+    }
+
+    internal fun parseFdroidResponse(json: JSONObject, currentVersionCode: Long): UpdateInfo? {
+        return buildFdroidUpdateInfo(
+            suggestedVersionCode = json.optLong("suggestedVersionCode", 0L),
+            suggestedVersionName = json.optString("suggestedVersionName"),
+            currentVersionCode = currentVersionCode
+        )
+    }
+
+    internal fun buildFdroidUpdateInfo(
+        suggestedVersionCode: Long,
+        suggestedVersionName: String,
+        currentVersionCode: Long
+    ): UpdateInfo? {
+        if (suggestedVersionCode <= currentVersionCode || suggestedVersionName.isBlank()) return null
+        return UpdateInfo(
+            versionName = suggestedVersionName,
+            versionCode = suggestedVersionCode,
+            sourceUrl = FDROID_PACKAGE_URL,
+            apkDownloadUrl = buildFdroidApkUrl(suggestedVersionCode)
+        )
+    }
+
+    internal fun parseGitHubRelease(json: JSONObject, currentVersionName: String): UpdateInfo? {
+        val assetsArray = json.optJSONArray("assets")
+        val assets = buildList {
+            if (assetsArray != null) {
+                for (i in 0 until assetsArray.length()) {
+                    val asset = assetsArray.optJSONObject(i) ?: continue
+                    add(asset.optString("name") to asset.optString("browser_download_url"))
+                }
+            }
+        }
+        return buildGitHubUpdateInfo(
+            tagName = json.optString("tag_name"),
+            htmlUrl = json.optString("html_url"),
+            assets = assets,
+            currentVersionName = currentVersionName
+        )
+    }
+
+    internal fun buildGitHubUpdateInfo(
+        tagName: String,
+        htmlUrl: String,
+        assets: List<Pair<String, String>>,
+        currentVersionName: String
+    ): UpdateInfo? {
+        val versionName = tagName.removePrefix("v")
+        if (versionName.isBlank() || !isNewerVersion(versionName, currentVersionName)) return null
         val versionCode = versionName.split('.').fold(0L) { result, part ->
             result * 1000 + (part.toLongOrNull() ?: 0L)
         }
-        return UpdateInfo(versionName, versionCode, json.optString("html_url"))
+        return UpdateInfo(
+            versionName = versionName,
+            versionCode = versionCode,
+            sourceUrl = htmlUrl,
+            apkDownloadUrl = selectGitHubApkAssetUrl(assets)
+        )
+    }
+
+    internal fun buildFdroidApkUrl(versionCode: Long): String {
+        return "https://f-droid.org/repo/com.securescreen.app_$versionCode.apk"
+    }
+
+    internal fun selectGitHubApkAssetUrl(json: JSONObject): String? {
+        val assetsArray = json.optJSONArray("assets") ?: return null
+        val assets = buildList {
+            for (i in 0 until assetsArray.length()) {
+                val asset = assetsArray.optJSONObject(i) ?: continue
+                add(asset.optString("name") to asset.optString("browser_download_url"))
+            }
+        }
+        return selectGitHubApkAssetUrl(assets)
+    }
+
+    internal fun selectGitHubApkAssetUrl(assets: List<Pair<String, String>>): String? {
+        var firstApkUrl: String? = null
+        for ((name, url) in assets) {
+            if (!name.endsWith(".apk", ignoreCase = true)) continue
+            if (!url.startsWith("https://", ignoreCase = true)) continue
+            if (name.equals("app-release.apk", ignoreCase = true)) return url
+            if (firstApkUrl == null) firstApkUrl = url
+        }
+        return firstApkUrl
     }
 
     private fun getJson(url: String): JSONObject? {

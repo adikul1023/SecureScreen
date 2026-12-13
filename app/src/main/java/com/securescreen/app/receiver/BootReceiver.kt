@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.LocaleHelper
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.log.ProcessDiagnosticsTracker
 import com.securescreen.app.service.ForegroundService
@@ -32,12 +33,13 @@ class BootReceiver : BroadcastReceiver() {
                 heartbeat != null &&
                 heartbeat.lastAlertedHeartbeatMs != heartbeat.lastHeartbeatWallTimeMs
             ) {
+                val localizedContext = LocaleHelper.localizedContext(context)
                 val timeStr = ProtectionHealthWorker.formatInterruptionTime(heartbeat.lastHeartbeatWallTimeMs)
                 ProcessDiagnosticsTracker.markHeartbeatAlerted(context, heartbeat.lastHeartbeatWallTimeMs)
                 ProtectionAlertManager.showImmediateInterruptionAlert(
                     context = context,
-                    title = context.getString(R.string.alert_protection_interrupted_title),
-                    details = context.getString(R.string.alert_protection_interrupted_time_details, timeStr)
+                    title = localizedContext.getString(R.string.alert_protection_interrupted_title),
+                    details = localizedContext.getString(R.string.alert_protection_interrupted_time_details, timeStr)
                 )
             }
 

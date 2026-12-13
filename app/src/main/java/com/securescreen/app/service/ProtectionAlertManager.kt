@@ -12,6 +12,7 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.LocaleHelper
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.log.SecurityLogger
 import com.securescreen.app.ui.logs.SecurityLogsActivity
@@ -93,10 +94,11 @@ object ProtectionAlertManager {
         includeAccessibilityAction: Boolean = false
     ) {
         val appContext = context.applicationContext
+        val localizedContext = LocaleHelper.localizedContext(appContext)
         if (!PermissionUtils.hasNotificationPermission(appContext)) return
 
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        ensureAlertChannel(appContext, manager)
+        ensureAlertChannel(localizedContext, manager)
 
         val mainPendingIntent = PendingIntent.getActivity(
             appContext,
@@ -127,7 +129,7 @@ object ProtectionAlertManager {
             .setContentIntent(mainPendingIntent)
             .addAction(
                 R.drawable.ic_history_24,
-                appContext.getString(R.string.alert_action_diagnostics),
+                localizedContext.getString(R.string.alert_action_diagnostics),
                 logsPendingIntent
             )
 
@@ -142,7 +144,7 @@ object ProtectionAlertManager {
             )
             builder.addAction(
                 R.drawable.ic_security,
-                appContext.getString(R.string.notification_action_accessibility),
+                localizedContext.getString(R.string.notification_action_accessibility),
                 a11yPendingIntent
             )
         }
@@ -151,17 +153,15 @@ object ProtectionAlertManager {
         manager.notify(ALERT_NOTIFICATION_ID, builder.build())
     }
 
-    private fun ensureAlertChannel(context: Context, manager: NotificationManager) {
+    private fun ensureAlertChannel(localizedContext: Context, manager: NotificationManager) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val existing = manager.getNotificationChannel(ALERT_CHANNEL_ID)
-        if (existing != null) return
 
         val channel = NotificationChannel(
             ALERT_CHANNEL_ID,
-            context.getString(R.string.alert_notification_channel_name),
+            localizedContext.getString(R.string.alert_notification_channel_name),
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = context.getString(R.string.alert_notification_channel_description)
+            description = localizedContext.getString(R.string.alert_notification_channel_description)
         }
         manager.createNotificationChannel(channel)
     }

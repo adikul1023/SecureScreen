@@ -11,19 +11,27 @@ import android.os.Build
 import android.provider.Settings
 import android.view.View
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.DownloadUpdateResult
+import com.securescreen.app.data.InAppUpdateManager
+import com.securescreen.app.data.InstallMethod
 import com.securescreen.app.data.OemBatteryOptimizationHelper
 import com.securescreen.app.data.PermissionUtils
+import com.securescreen.app.data.UpdateInfo
+import com.securescreen.app.data.UpdateInstallResult
+import com.securescreen.app.data.UpdateNotificationManager
 import com.securescreen.app.data.log.DiagnosticReportGenerator
 import com.securescreen.app.data.log.ProcessDiagnosticsTracker
 import com.securescreen.app.data.log.SecurityLogDatabaseHelper
 import com.securescreen.app.databinding.ActivitySettingsBinding
 import com.securescreen.app.databinding.DialogWriteSecureSetupBinding
+import com.securescreen.app.service.ForegroundService
 import com.securescreen.app.service.ShizukuGrantResult
 import com.securescreen.app.service.WriteSecureSettingsSetupHelper
 import com.securescreen.app.service.WriteSecureSettingsState
@@ -36,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.securescreen.app.data.UpdateChecker
 import rikka.shizuku.Shizuku
+import java.io.File
 
 class SettingsActivity : AppCompatActivity() {
 
@@ -47,6 +56,20 @@ class SettingsActivity : AppCompatActivity() {
     private var activeSetupDialog: AlertDialog? = null
     private var activeSetupBinding: DialogWriteSecureSetupBinding? = null
     private var awaitingShizukuPermission = false
+    private var latestUpdateInfo: UpdateInfo? = null
+    private var pendingDownloadedApkFile: File? = null
+    private var isUpdateFlowActive = false
+    private var pendingAutoStartUpdate = false
+    private var waitingForUnknownSourcesPermission = false
+
+    private val unknownSourcesLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            waitingForUnknownSourcesPermission = false
+            val update = latestUpdateInfo ?: return@registerForActivityResult
+            if (packageManager.canRequestPackageInstalls() && pendingDownloadedApkFile?.exists() == true) {
+                launchAndroidInstallerWithPendingApk(update)
+            }
+        }
 
     private val shizukuPermissionListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -78,10 +101,24 @@ class SettingsActivity : AppCompatActivity() {
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        pendingAutoStartUpdate = intent?.getBooleanExtra(EXTRA_START_IN_APP_UPDATE, false) == true
         repository = AppRepository(applicationContext)
         setupToolbar()
         setupViews()
         setupListeners()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_START_IN_APP_UPDATE, false)) {
+            val update = latestUpdateInfo
+            if (update != null && !isUpdateFlowActive) {
+                startInAppUpdate(update)
+            } else {
+                pendingAutoStartUpdate = true
+            }
+        }
     }
 
     override fun onStart() {
@@ -118,7 +155,9 @@ class SettingsActivity : AppCompatActivity() {
         updateOverlayPermissionState()
         updateReliabilityControlsState()
         refreshSetupDialogState()
-        checkForUpdates()
+        if (!isUpdateFlowActive && !waitingForUnknownSourcesPermission) {
+            checkForUpdates()
+        }
     }
 
     private fun setupViews() {
@@ -228,7 +267,8 @@ class SettingsActivity : AppCompatActivity() {
             openUrl(BUY_ME_A_COFFEE_URL)
         }
         binding.updateButton.setOnClickListener {
-            binding.updateButton.tag?.toString()?.let(::openUrl)
+            val update = latestUpdateInfo ?: return@setOnClickListener
+            startInAppUpdate(update)
         }
     }
 
@@ -582,20 +622,192 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun checkForUpdates() {
+        if (isUpdateFlowActive) return
         binding.updateStatus.text = getString(R.string.checking_for_updates)
         lifecycleScope.launch {
             val update = withContext(Dispatchers.IO) {
                 UpdateChecker.check(applicationContext)
             }
+            if (isUpdateFlowActive) return@launch
             if (update == null) {
+                latestUpdateInfo = null
                 binding.updateStatus.text = getString(R.string.up_to_date)
-                binding.updateButton.visibility = android.view.View.GONE
+                binding.updateButton.visibility = View.GONE
             } else {
+                latestUpdateInfo = update
                 binding.updateStatus.text = getString(R.string.update_available, update.versionName)
-                binding.updateButton.tag = update.sourceUrl
-                binding.updateButton.visibility = android.view.View.VISIBLE
+                binding.updateButton.setText(
+                    if (update.apkDownloadUrl != null) R.string.install_update else R.string.open_update
+                )
+                binding.updateButton.isEnabled = true
+                binding.updateButton.visibility = View.VISIBLE
+                if (pendingAutoStartUpdate) {
+                    pendingAutoStartUpdate = false
+                    startInAppUpdate(update)
+                }
             }
         }
+    }
+
+    private fun startInAppUpdate(update: UpdateInfo) {
+        if (isUpdateFlowActive) return
+        if (update.apkDownloadUrl == null) {
+            openUrl(update.sourceUrl)
+            return
+        }
+
+        isUpdateFlowActive = true
+        binding.updateButton.isEnabled = false
+        binding.updateButton.setText(R.string.downloading_update)
+        binding.updateStatus.text = getString(R.string.downloading_update)
+
+        lifecycleScope.launch {
+            val downloadResult = withContext(Dispatchers.IO) {
+                InAppUpdateManager.downloadApk(applicationContext, update) { percent ->
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing) return@runOnUiThread
+                        val statusText = if (percent != null) {
+                            getString(R.string.downloading_update_progress, percent)
+                        } else {
+                            getString(R.string.downloading_update)
+                        }
+                        binding.updateStatus.text = statusText
+                        binding.updateButton.text = statusText
+                    }
+                }
+            }
+
+            if (isDestroyed || isFinishing) {
+                isUpdateFlowActive = false
+                return@launch
+            }
+
+            if (downloadResult is DownloadUpdateResult.Failed) {
+                isUpdateFlowActive = false
+                resetUpdateButtonUi(update)
+                showUpdateDownloadErrorDialog(update, downloadResult.reason)
+                return@launch
+            }
+
+            val apkFile = (downloadResult as DownloadUpdateResult.Success).apkFile
+            pendingDownloadedApkFile = apkFile
+
+            val method = withContext(Dispatchers.IO) {
+                InAppUpdateManager.selectInstallMethod(applicationContext)
+            }
+            if (isDestroyed || isFinishing) {
+                isUpdateFlowActive = false
+                return@launch
+            }
+
+            if (method == InstallMethod.SHIZUKU) {
+                binding.updateStatus.text = getString(R.string.installing_update_shizuku)
+                binding.updateButton.setText(R.string.installing_update_shizuku)
+                val installResult = withContext(Dispatchers.IO) {
+                    InAppUpdateManager.installViaShizukuBlocking(apkFile)
+                }
+                isUpdateFlowActive = false
+                if (isDestroyed || isFinishing) return@launch
+                when (installResult) {
+                    UpdateInstallResult.InstalledViaShizuku -> {
+                        binding.updateStatus.text = getString(R.string.update_installed_shizuku)
+                        binding.updateButton.isEnabled = true
+                        binding.updateButton.setText(R.string.install_update)
+                    }
+                    is UpdateInstallResult.Failed -> {
+                        resetUpdateButtonUi(update)
+                        showShizukuInstallErrorDialog(update, installResult.reason)
+                    }
+                    else -> resetUpdateButtonUi(update)
+                }
+            } else {
+                isUpdateFlowActive = false
+                launchAndroidInstallerWithPendingApk(update)
+            }
+        }
+    }
+
+    private fun launchAndroidInstallerWithPendingApk(update: UpdateInfo) {
+        val apkFile = pendingDownloadedApkFile
+        if (apkFile == null || !apkFile.exists()) {
+            startInAppUpdate(update)
+            return
+        }
+
+        binding.updateStatus.text = getString(R.string.opening_android_installer)
+        when (val result = InAppUpdateManager.launchAndroidInstaller(this, apkFile)) {
+            UpdateInstallResult.LaunchedAndroidInstaller -> {
+                resetUpdateButtonUi(update)
+            }
+            UpdateInstallResult.NeedsUnknownSourcesPermission -> {
+                resetUpdateButtonUi(update)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.update_unknown_sources_title)
+                    .setMessage(R.string.update_unknown_sources_message)
+                    .setPositiveButton(R.string.open_settings) { _, _ ->
+                        waitingForUnknownSourcesPermission = true
+                        runCatching {
+                            unknownSourcesLauncher.launch(InAppUpdateManager.buildUnknownSourcesIntent(this))
+                        }.onFailure {
+                            waitingForUnknownSourcesPermission = false
+                            Toast.makeText(this, R.string.unable_to_open_settings, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+            is UpdateInstallResult.Failed -> {
+                resetUpdateButtonUi(update)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.update_install_failed_title)
+                    .setMessage(result.reason)
+                    .setPositiveButton(R.string.update_retry) { _, _ ->
+                        launchAndroidInstallerWithPendingApk(update)
+                    }
+                    .setNeutralButton(R.string.update_open_release_page) { _, _ ->
+                        openUrl(update.sourceUrl)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+            UpdateInstallResult.InstalledViaShizuku -> resetUpdateButtonUi(update)
+        }
+    }
+
+    private fun resetUpdateButtonUi(update: UpdateInfo) {
+        binding.updateStatus.text = getString(R.string.update_available, update.versionName)
+        binding.updateButton.setText(
+            if (update.apkDownloadUrl != null) R.string.install_update else R.string.open_update
+        )
+        binding.updateButton.isEnabled = true
+    }
+
+    private fun showUpdateDownloadErrorDialog(update: UpdateInfo, reason: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.update_download_failed_title)
+            .setMessage(reason)
+            .setPositiveButton(R.string.update_retry) { _, _ ->
+                startInAppUpdate(update)
+            }
+            .setNeutralButton(R.string.update_open_release_page) { _, _ ->
+                openUrl(update.sourceUrl)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showShizukuInstallErrorDialog(update: UpdateInfo, reason: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.update_install_failed_title)
+            .setMessage(reason)
+            .setPositiveButton(R.string.update_use_android_installer) { _, _ ->
+                launchAndroidInstallerWithPendingApk(update)
+            }
+            .setNeutralButton(R.string.update_open_release_page) { _, _ ->
+                openUrl(update.sourceUrl)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun openUrl(url: String) {
@@ -651,6 +863,10 @@ class SettingsActivity : AppCompatActivity() {
                     LocaleListCompat.forLanguageTags(selectedTag)
                 }
                 AppCompatDelegate.setApplicationLocales(appLocale)
+                if (ForegroundService.isRunning() && PermissionUtils.hasNotificationPermission(this)) {
+                    ForegroundService.repostNotification(this)
+                }
+                UpdateNotificationManager.refreshIfShowing(this)
                 dialog.dismiss()
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -658,6 +874,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val EXTRA_START_IN_APP_UPDATE = "extra_start_in_app_update"
         private const val SHIZUKU_PERMISSION_REQUEST_CODE = 5104
         private const val GITHUB_URL = "https://github.com/adikul1023/SecureScreen"
         private const val BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/adikul1023"

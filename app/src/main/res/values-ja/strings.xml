@@ -73,10 +73,29 @@
     <string name="notification_text">フォアグラウンドアプリを監視しています。</string>
     <string name="notification_text_active">保護はアクティブです。タップして設定を管理します。</string>
     <string name="notification_text_paused">保護は一時停止されています。クイック設定を使用して再開します。</string>
+    <string name="notification_text_paused_accessibility">保護が一時停止中：ユーザー補助がオフです。再度有効にすると自動で再開します。</string>
+    <string name="notification_text_recovering">保護を再開中…</string>
+    <string name="notification_text_error">保護が一時停止中：ユーザー補助の復旧に失敗しました。タップして確認してください。</string>
+    <string name="notification_text_interrupted">必要な権限が不足しているため保護が中断されました。タップして修正してください。</string>
     <string name="notification_action_enable">有効にする</string>
     <string name="notification_action_disable">無効にする</string>
     <string name="notification_action_stop_service">サービスを停止する</string>
+    <string name="notification_action_accessibility">ユーザー補助</string>
     <string name="stop_protection">停止</string>
+    <string name="update_notification_channel_name">SecureScreen アップデート</string>
+    <string name="update_notification_title">SecureScreen のアップデートがあります</string>
+    <string name="update_notification_text">バージョン %1$s が利用可能です。タップして確認してください。</string>
+
+    <string name="alert_notification_channel_name">保護アラート</string>
+    <string name="alert_notification_channel_description">Android によって保護が無効化または中断された場合の高優先度アラート。</string>
+    <string name="alert_action_diagnostics">診断</string>
+    <string name="alert_accessibility_disconnected_title">SecureScreen の保護が中断されました</string>
+    <string name="alert_accessibility_disconnected_details">保護の有効中にユーザー補助サービスが切断されました。タップして再接続するか診断を確認してください。</string>
+    <string name="alert_accessibility_disabled_title">SecureScreen のユーザー補助が無効になりました</string>
+    <string name="alert_accessibility_disabled_details">Android または自動化機能により SecureScreen のユーザー補助がオフになりました。再開するには再度有効にしてください。</string>
+    <string name="alert_protection_interrupted_title">保護が中断されました</string>
+    <string name="alert_protection_interrupted_time_details">%1$s 頃に保護が予期せず停止しました。バッテリーやスリープ設定、または診断を確認してください。</string>
+    <string name="alert_fgs_timeout_details">Android システムのタイムアウトによりフォアグラウンドサービスが停止しました。タップして再開または診断を確認してください。</string>
 
     <string name="settings_title">設定</string>
     <string name="enable_watermark">透かしオーバーレイを有効にする</string>
@@ -98,4 +117,18 @@
     <string name="language_spanish">Español</string>
     <string name="language_french">Français</string>
     <string name="language_japanese">日本語</string>
+    <string name="update_available">アップデートが利用可能: %1$s</string>
+    <string name="install_update">アップデートをインストール</string>
+    <string name="downloading_update">アップデートをダウンロード中…</string>
+    <string name="downloading_update_progress">アップデートをダウンロード中 (%1$d%%)…</string>
+    <string name="installing_update_shizuku">Shizuku 経由でインストール中…</string>
+    <string name="opening_android_installer">Android インストーラーを開いています…</string>
+    <string name="update_installed_shizuku">アップデートをインストールしました。</string>
+    <string name="update_download_failed_title">アップデートのダウンロードに失敗しました</string>
+    <string name="update_install_failed_title">アップデートのインストールに失敗しました</string>
+    <string name="update_unknown_sources_title">権限が必要です</string>
+    <string name="update_unknown_sources_message">インストーラーを実行するには、Android の設定で SecureScreen による不明なアプリのインストールを許可してください。</string>
+    <string name="update_use_android_installer">Android インストーラーを使う</string>
+    <string name="update_open_release_page">リリースページを開く</string>
+    <string name="update_retry">再試行</string>
 </resources>

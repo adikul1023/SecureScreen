@@ -73,10 +73,29 @@
     <string name="notification_text">正在监视前台应用以进行安全强制执行。</string>
     <string name="notification_text_active">保护功能处于活动状态。点击以管理设置。</string>
     <string name="notification_text_paused">保护功能已暂停。使用快捷开关恢复。</string>
+    <string name="notification_text_paused_accessibility">保护已暂停：无障碍服务已关闭。重新启用无障碍服务即可自动恢复。</string>
+    <string name="notification_text_recovering">正在恢复保护…</string>
+    <string name="notification_text_error">保护已暂停：无障碍恢复失败。点击查看详情。</string>
+    <string name="notification_text_interrupted">由于缺少必要权限，保护已中断。点击修复。</string>
     <string name="notification_action_enable">启用</string>
     <string name="notification_action_disable">禁用</string>
     <string name="notification_action_stop_service">停止服务</string>
+    <string name="notification_action_accessibility">无障碍</string>
     <string name="stop_protection">停止</string>
+    <string name="update_notification_channel_name">SecureScreen 更新</string>
+    <string name="update_notification_title">有可用的 SecureScreen 更新</string>
+    <string name="update_notification_text">新版本 %1$s 已可用，点击查看更新。</string>
+
+    <string name="alert_notification_channel_name">保护警报</string>
+    <string name="alert_notification_channel_description">当保护被 Android 停用或意外中断时发送高优先级警报。</string>
+    <string name="alert_action_diagnostics">诊断信息</string>
+    <string name="alert_accessibility_disconnected_title">SecureScreen 保护已中断</string>
+    <string name="alert_accessibility_disconnected_details">保护运行期间无障碍服务已断开连接。点击重新连接或查看诊断信息。</string>
+    <string name="alert_accessibility_disabled_title">SecureScreen 无障碍服务已关闭</string>
+    <string name="alert_accessibility_disabled_details">系统或自动化工具关闭了 SecureScreen 的无障碍服务。重新启用即可恢复保护。</string>
+    <string name="alert_protection_interrupted_title">保护意外中断</string>
+    <string name="alert_protection_interrupted_time_details">保护在 %1$s 左右意外停止。请检查电池优化/休眠应用设置或查看诊断信息。</string>
+    <string name="alert_fgs_timeout_details">由于 Android 系统超时限制，前台服务已停止。点击恢复或查看诊断信息。</string>
 
     <string name="settings_title">设置</string>
     <string name="enable_watermark">启用防伪水印</string>
@@ -97,4 +116,19 @@
     <string name="language_chinese_simplified">中文（简体）</string>
     <string name="language_spanish">Español</string>
     <string name="language_french">Français</string>
+    <string name="language_japanese">日本語</string>
+    <string name="update_available">有可用更新: %1$s</string>
+    <string name="install_update">安装更新</string>
+    <string name="downloading_update">正在下载更新…</string>
+    <string name="downloading_update_progress">正在下载更新 (%1$d%%)…</string>
+    <string name="installing_update_shizuku">正在通过 Shizuku 安装更新…</string>
+    <string name="opening_android_installer">正在打开 Android 安装程序…</string>
+    <string name="update_installed_shizuku">更新已安装。</string>
+    <string name="update_download_failed_title">更新下载失败</string>
+    <string name="update_install_failed_title">更新安装失败</string>
+    <string name="update_unknown_sources_title">需要权限</string>
+    <string name="update_unknown_sources_message">请在 Android 设置中允许 SecureScreen 安装未知应用，以运行系统安装程序。</string>
+    <string name="update_use_android_installer">使用 Android 安装程序</string>
+    <string name="update_open_release_page">打开发布页面</string>
+    <string name="update_retry">重试</string>
 </resources>

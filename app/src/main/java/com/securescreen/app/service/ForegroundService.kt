@@ -11,6 +11,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
@@ -25,6 +26,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
+import com.securescreen.app.data.LocaleHelper
 import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.UpdateNotificationManager
 import com.securescreen.app.data.log.ProcessDiagnosticsTracker
@@ -262,10 +264,11 @@ class ForegroundService : Service() {
                     this,
                     previousHeartbeat.lastHeartbeatWallTimeMs
                 )
+                val localizedContext = LocaleHelper.localizedContext(this)
                 ProtectionAlertManager.showImmediateInterruptionAlert(
                     context = this,
-                    title = getString(R.string.alert_protection_interrupted_title),
-                    details = getString(R.string.alert_protection_interrupted_time_details, timeStr),
+                    title = localizedContext.getString(R.string.alert_protection_interrupted_title),
+                    details = localizedContext.getString(R.string.alert_protection_interrupted_time_details, timeStr),
                     includeAccessibilityAction = !PermissionUtils.isAccessibilityServiceRunningInSystem(
                         this,
                         SecureAccessibilityService::class.java
@@ -413,14 +416,22 @@ class ForegroundService : Service() {
             runtimeStateName = "FGS_TIMEOUT",
             forceImmediate = true
         )
+        val localizedContext = LocaleHelper.localizedContext(this)
         ProtectionAlertManager.showImmediateInterruptionAlert(
             context = this,
-            title = getString(R.string.alert_protection_interrupted_title),
-            details = getString(R.string.alert_fgs_timeout_details),
+            title = localizedContext.getString(R.string.alert_protection_interrupted_title),
+            details = localizedContext.getString(R.string.alert_fgs_timeout_details),
             includeAccessibilityAction = false
         )
         hideAllOverlaysAndResetSession()
         stopSelf(startId)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (PermissionUtils.hasNotificationPermission(this)) {
+            updateForegroundNotification()
+        }
     }
 
     override fun onDestroy() {
@@ -844,9 +855,10 @@ class ForegroundService : Service() {
         hideAllOverlaysAndResetSession()
         val updatedState = evaluateAndApplyHealthState("ACCESSIBILITY_DISCONNECTED")
         if (protectionEnabled && updatedState != ProtectionRuntimeState.ACTIVE) {
+            val localizedContext = LocaleHelper.localizedContext(this)
             tryAutoReenableAndScheduleAlert(
-                title = getString(R.string.alert_accessibility_disconnected_title),
-                details = getString(R.string.alert_accessibility_disconnected_details)
+                title = localizedContext.getString(R.string.alert_accessibility_disconnected_title),
+                details = localizedContext.getString(R.string.alert_accessibility_disconnected_details)
             )
         }
     }
@@ -875,9 +887,10 @@ class ForegroundService : Service() {
         }
 
         if (snapshot.protectionEnabled && !snapshot.accessibilityEnabledInSettings) {
+            val localizedContext = LocaleHelper.localizedContext(this)
             tryAutoReenableAndScheduleAlert(
-                title = getString(R.string.alert_accessibility_disabled_title),
-                details = getString(R.string.alert_accessibility_disabled_details)
+                title = localizedContext.getString(R.string.alert_accessibility_disabled_title),
+                details = localizedContext.getString(R.string.alert_accessibility_disabled_details)
             )
         }
 
@@ -923,9 +936,10 @@ class ForegroundService : Service() {
         recoveryErrorReason = reason
         hideAllOverlaysAndResetSession()
         evaluateAndApplyHealthState("ACCESSIBILITY_INIT_FAILED")
+        val localizedContext = LocaleHelper.localizedContext(this)
         ProtectionAlertManager.scheduleDebouncedInterruptionAlert(
             context = applicationContext,
-            title = getString(R.string.alert_protection_interrupted_title),
+            title = localizedContext.getString(R.string.alert_protection_interrupted_title),
             details = reason,
             includeAccessibilityAction = true
         )
@@ -937,9 +951,10 @@ class ForegroundService : Service() {
         recoveryErrorReason = reason
         hideAllOverlaysAndResetSession()
         evaluateAndApplyHealthState("OVERLAY_ATTACH_FAILED")
+        val localizedContext = LocaleHelper.localizedContext(this)
         ProtectionAlertManager.showImmediateInterruptionAlert(
             context = applicationContext,
-            title = getString(R.string.alert_protection_interrupted_title),
+            title = localizedContext.getString(R.string.alert_protection_interrupted_title),
             details = reason,
             includeAccessibilityAction = true
         )
@@ -1379,6 +1394,7 @@ class ForegroundService : Service() {
     }
 
     private fun updateForegroundNotification() {
+        createNotificationChannel()
         lastNotificationBuildElapsedMs = SystemClock.elapsedRealtime()
         startForeground(NOTIFICATION_ID, buildNotification())
     }
@@ -1419,19 +1435,20 @@ class ForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val localizedContext = LocaleHelper.localizedContext(this)
         val contentText = when (runtimeState) {
-            ProtectionRuntimeState.ACTIVE -> getString(R.string.notification_text_active)
+            ProtectionRuntimeState.ACTIVE -> localizedContext.getString(R.string.notification_text_active)
             ProtectionRuntimeState.PAUSED_ACCESSIBILITY ->
-                getString(R.string.notification_text_paused_accessibility)
-            ProtectionRuntimeState.RECOVERING -> getString(R.string.notification_text_recovering)
-            ProtectionRuntimeState.ERROR -> getString(R.string.notification_text_error)
-            ProtectionRuntimeState.PAUSED_PERMISSIONS -> getString(R.string.notification_text_interrupted)
-            ProtectionRuntimeState.INACTIVE -> getString(R.string.notification_text_paused)
+                localizedContext.getString(R.string.notification_text_paused_accessibility)
+            ProtectionRuntimeState.RECOVERING -> localizedContext.getString(R.string.notification_text_recovering)
+            ProtectionRuntimeState.ERROR -> localizedContext.getString(R.string.notification_text_error)
+            ProtectionRuntimeState.PAUSED_PERMISSIONS -> localizedContext.getString(R.string.notification_text_interrupted)
+            ProtectionRuntimeState.INACTIVE -> localizedContext.getString(R.string.notification_text_paused)
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_security)
-            .setContentTitle(getString(R.string.notification_title))
+            .setContentTitle(localizedContext.getString(R.string.notification_title))
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
             .setOngoing(true)
@@ -1439,14 +1456,14 @@ class ForegroundService : Service() {
             .setContentIntent(pendingIntent)
             .addAction(
                 R.drawable.ic_security,
-                getString(
+                localizedContext.getString(
                     if (protectionEnabled) R.string.notification_action_disable else R.string.notification_action_enable
                 ),
                 togglePendingIntent
             )
             .addAction(
                 R.drawable.ic_security,
-                getString(R.string.notification_action_stop_service),
+                localizedContext.getString(R.string.notification_action_stop_service),
                 stopPendingIntent
             )
 
@@ -1461,7 +1478,7 @@ class ForegroundService : Service() {
             )
             builder.addAction(
                 R.drawable.ic_security,
-                getString(R.string.notification_action_accessibility),
+                localizedContext.getString(R.string.notification_action_accessibility),
                 a11yPendingIntent
             )
         }
@@ -1472,10 +1489,11 @@ class ForegroundService : Service() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
 
+        val localizedContext = LocaleHelper.localizedContext(this)
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            getString(R.string.notification_channel_name),
+            localizedContext.getString(R.string.notification_channel_name),
             NotificationManager.IMPORTANCE_LOW
         )
         manager.createNotificationChannel(channel)

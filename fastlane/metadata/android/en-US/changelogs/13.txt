@@ -1,0 +1,4 @@
+Localize all notifications, channels, actions, and update messages across all supported languages (English, Spanish, French, Japanese, and Simplified Chinese).
+Refresh active foreground and update notifications immediately when switching app language.
+Add in-app update download and local installation directly inside SecureScreen instead of redirecting to GitHub releases.
+Automatically install updates via Shizuku/Shevery when already granted, with fallback to the standard Android package installer.
