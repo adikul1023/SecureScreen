@@ -11,8 +11,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.database.ContentObserver
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -21,6 +23,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.inputmethod.InputMethodManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -45,6 +48,8 @@ class ForegroundService : Service() {
     private lateinit var inputMethodManager: InputMethodManager
     private lateinit var keyguardManager: KeyguardManager
     private lateinit var powerManager: PowerManager
+    private var displayManager: DisplayManager? = null
+    private var modePrefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var secureActive = false
@@ -108,7 +113,9 @@ class ForegroundService : Service() {
                 }
 
                 Intent.ACTION_SCREEN_ON -> {
-                    screenOffOrLocked = keyguardManager.isKeyguardLocked
+                    val isLocked = keyguardManager.isKeyguardLocked
+                    val systemWide = protectionEnabled && repository.isAggressiveModeEnabled()
+                    screenOffOrLocked = isLocked && !systemWide
                     if (screenOffOrLocked) {
                         mainHandler.removeCallbacks(transitionEvalRunnable)
                         hideAllOverlaysAndResetSession()
@@ -117,7 +124,10 @@ class ForegroundService : Service() {
                         if (protectionEnabled && runtimeState == ProtectionRuntimeState.ACTIVE) {
                             transientEvalUntilElapsedMs =
                                 SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
-                            scheduleEventDrivenEvaluation("SCREEN_ON_UNLOCKED", immediate = true)
+                            scheduleEventDrivenEvaluation(
+                                if (isLocked) "SCREEN_ON_LOCKED_SYSTEMWIDE" else "SCREEN_ON_UNLOCKED",
+                                immediate = true
+                            )
                         }
                     }
                 }
@@ -287,8 +297,27 @@ class ForegroundService : Service() {
         inputMethodManager = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         keyguardManager = getSystemService(KeyguardManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
-        screenOffOrLocked = !powerManager.isInteractive || keyguardManager.isKeyguardLocked
+        displayManager = getSystemService(DisplayManager::class.java)
+        screenOffOrLocked = isScreenOffOrLockedForMode(repository.isAggressiveModeEnabled())
         protectionEnabled = repository.isProtectionEnabled()
+
+        val modeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == AppRepository.KEY_AGGRESSIVE_MODE) {
+                mainHandler.post {
+                    val systemWide = repository.isAggressiveModeEnabled()
+                    screenOffOrLocked = isScreenOffOrLockedForMode(systemWide)
+                    if (protectionEnabled && runtimeState == ProtectionRuntimeState.ACTIVE) {
+                        transientEvalUntilElapsedMs =
+                            SystemClock.elapsedRealtime() + TRANSITION_WINDOW_MS
+                        scheduleEventDrivenEvaluation("MODE_PREF_CHANGED", immediate = true)
+                    } else {
+                        hideAllOverlaysAndResetSession()
+                    }
+                }
+            }
+        }
+        modePrefsListener = modeListener
+        repository.registerModeChangeListener(modeListener)
 
         runCatching { refreshEnabledImePackages() }
             .onFailure { Log.w(TAG, "Unable to refresh IME package list on create", it) }
@@ -448,6 +477,10 @@ class ForegroundService : Service() {
         runCatching { unregisterReceiver(screenStateReceiver) }
         runCatching { unregisterReceiver(windowStateReceiver) }
         runCatching { unregisterAccessibilitySettingsObserver() }
+        modePrefsListener?.let { listener ->
+            runCatching { repository.unregisterModeChangeListener(listener) }
+        }
+        modePrefsListener = null
 
         hideAllOverlaysAndResetSession()
 
@@ -568,7 +601,8 @@ class ForegroundService : Service() {
             return false
         }
 
-        if (!powerManager.isInteractive || keyguardManager.isKeyguardLocked) {
+        val fullSystemProtectionEnabled = repository.isAggressiveModeEnabled()
+        if (isScreenOffOrLockedForMode(fullSystemProtectionEnabled)) {
             screenOffOrLocked = true
             multiWindowSlowTickActive = false
             cancelDelayedTeardown()
@@ -584,7 +618,6 @@ class ForegroundService : Service() {
         val currentForeground = snapshot.packageName
         val currentClass = snapshot.className
         val protectedPackages = repository.getProtectedPackages()
-        val fullSystemProtectionEnabled = repository.isAggressiveModeEnabled()
 
         val isProtectedAppForeground = !currentForeground.isNullOrBlank() &&
             currentForeground in protectedPackages &&
@@ -1345,8 +1378,27 @@ class ForegroundService : Service() {
         }
     }
 
+    private fun isDeviceInteractiveAwake(): Boolean {
+        val displayState = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state
+        return ProtectionSessionEvaluator.isScreenInteractiveAwake(
+            isInteractive = powerManager.isInteractive,
+            displayState = displayState
+        )
+    }
+
+    private fun isScreenOffOrLockedForMode(fullSystemProtectionEnabled: Boolean): Boolean {
+        return ProtectionSessionEvaluator.shouldTearDownForScreenOrLockState(
+            fullSystemProtectionEnabled = fullSystemProtectionEnabled,
+            isInteractiveAwake = isDeviceInteractiveAwake(),
+            isKeyguardLocked = keyguardManager.isKeyguardLocked
+        )
+    }
+
     private fun shouldBypassSystemWideProtection(): Boolean {
-        return keyguardManager.isKeyguardLocked
+        return ProtectionSessionEvaluator.shouldBypassSystemWideProtection(
+            fullSystemProtectionEnabled = repository.isAggressiveModeEnabled(),
+            isInteractiveAwake = isDeviceInteractiveAwake()
+        )
     }
 
     private fun showSecureOverlay(mode: SecureOverlayManager.Mode): Boolean {

@@ -4,6 +4,40 @@ object ProtectionSessionEvaluator {
 
     const val DEFAULT_SESSION_EXIT_CONFIRM_MS = 1_500L
     const val RECENTS_OVERRIDE_MAX_GRACE_MS = 2_000L
+    private const val DISPLAY_STATE_UNKNOWN = 0
+    private const val DISPLAY_STATE_ON = 2
+
+    internal fun isScreenInteractiveAwake(
+        isInteractive: Boolean,
+        displayState: Int?
+    ): Boolean {
+        if (!isInteractive) return false
+        // Exclude screen-off and Always-On Display (DOZE / DOZE_SUSPEND / OFF) states.
+        if (displayState != null &&
+            displayState != DISPLAY_STATE_ON &&
+            displayState != DISPLAY_STATE_UNKNOWN
+        ) {
+            return false
+        }
+        return true
+    }
+
+    internal fun shouldTearDownForScreenOrLockState(
+        fullSystemProtectionEnabled: Boolean,
+        isInteractiveAwake: Boolean,
+        isKeyguardLocked: Boolean
+    ): Boolean {
+        if (!isInteractiveAwake) return true
+        return isKeyguardLocked && !fullSystemProtectionEnabled
+    }
+
+    internal fun shouldBypassSystemWideProtection(
+        fullSystemProtectionEnabled: Boolean,
+        isInteractiveAwake: Boolean
+    ): Boolean {
+        if (!fullSystemProtectionEnabled) return false
+        return !isInteractiveAwake
+    }
 
     data class EvaluationState(
         val protectedSessionActive: Boolean,

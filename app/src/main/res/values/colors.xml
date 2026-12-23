@@ -27,4 +27,15 @@
     <color name="status_active">#FF4ADE80</color>
     <color name="status_inactive">#FFFB7185</color>
     <color name="status_warning">#FFFBBF24</color>
+
+    <color name="perm_card_granted_bg">#FF0E1D15</color>
+    <color name="perm_card_granted_stroke">#FF1F4E35</color>
+    <color name="perm_card_warning_bg">#FF1E190E</color>
+    <color name="perm_card_warning_stroke">#FF52401A</color>
+    <color name="perm_card_error_bg">#FF201014</color>
+    <color name="perm_card_error_stroke">#FF59202B</color>
+
+    <color name="mode_selected_bg">#FF23262E</color>
+    <color name="mode_selected_stroke">#FF343844</color>
+    <color name="mode_badge_bg">#FF333742</color>
 </resources>

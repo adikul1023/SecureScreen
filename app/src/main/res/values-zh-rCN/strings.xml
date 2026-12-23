@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">SecureScreen</string>
     <string name="app_description">防止选定应用程序被截图和录屏。</string>
-    <string name="home_subtitle">保护截图和屏幕录制</string>
+    <string name="home_subtitle">防止截图与屏幕录制</string>
     <string name="hero_status_label">保护状态</string>
     <string name="current_mode_label">当前模式</string>
     <string name="protection_mode_title">保护模式</string>
@@ -24,6 +24,25 @@
     <string name="manage_apps_description">打开专用应用程序选择器以添加或删除受保护的应用程序。</string>
     <string name="permissions_summary">权限</string>
     <string name="permissions_granted_summary">已授予 %1$d/%2$d 项权限</string>
+    <string name="permissions_granted_compact">%1$d/%2$d 已授予</string>
+    <string name="permissions_all_active">所有必需权限均已启用</string>
+    <string name="perm_title_usage_access">使用情况访问</string>
+    <string name="perm_title_accessibility">无障碍</string>
+    <string name="perm_title_battery">电池优化</string>
+    <string name="perm_title_notifications">通知</string>
+    <string name="perm_title_exact_alarm">精确闹钟</string>
+    <string name="perm_status_starting">启动中</string>
+    <string name="perm_status_disconnected">未连接</string>
+    <string name="perm_status_error">错误</string>
+    <string name="selected_apps_tab_label">已选应用</string>
+    <string name="select_protected_apps_count">选择受保护的应用 (%1$d)</string>
+
+    <plurals name="protected_apps_plural">
+        <item quantity="other">已保护 %1$d 个应用</item>
+    </plurals>
+    <plurals name="apps_count_badge">
+        <item quantity="other">%1$d</item>
+    </plurals>
     <string name="permissions_details_label">权限</string>
     <string name="protected_apps_mode_label">选定应用模式</string>
 
@@ -45,7 +64,7 @@
     <string name="app_wise_mode">应用级</string>
     <string name="system_wide_mode">系统级</string>
     <string name="mode_description_appwise">仅保护选定的应用程序。</string>
-    <string name="mode_description_systemwide">保护前台应用和系统用户界面。锁屏保持可用。</string>
+    <string name="mode_description_systemwide">保护前台应用、系统界面及亮屏锁屏界面；息屏与常亮显示 (AOD) 时自动解除。</string>
     <string name="systemwide_active_note">已启用系统级模式。应用列表被忽略。</string>
     <string name="search_apps">搜索应用</string>
     <string name="search_apps_hint">通过应用名称或包名搜索</string>

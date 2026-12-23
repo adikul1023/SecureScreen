@@ -1,0 +1,4 @@
+Redesign the dashboard Permissions section into a compact two-column card grid with quick permission links and refine header, mode selector, and Settings UI consistency.
+Move the MacroDroid/automation note out of Settings into the Auto re-enable Accessibility setup dialog.
+Restore lockscreen protection exclusively within System-wide mode (with clean Screen Off and Always-On Display teardown).
+Disable APK VCS metadata (vcsInfo.include = false) for cleaner reproducible F-Droid builds.

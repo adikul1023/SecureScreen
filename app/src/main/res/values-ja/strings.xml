@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">SecureScreen</string>
     <string name="app_description">選択したアプリのスクリーンショットと画面録画を防止します。</string>
-    <string name="home_subtitle">スクリーンショットと画面録画を保護する</string>
+    <string name="home_subtitle">スクリーンショットと録画を保護</string>
     <string name="hero_status_label">保護ステータス</string>
     <string name="current_mode_label">現在のモード</string>
     <string name="protection_mode_title">保護モード</string>
@@ -24,6 +24,25 @@
     <string name="manage_apps_description">専用のアプリセレクターを開いて、保護するアプリを追加または削除します。</string>
     <string name="permissions_summary">権限</string>
     <string name="permissions_granted_summary">%1$d/%2$d 権限付与済み</string>
+    <string name="permissions_granted_compact">%1$d/%2$d 付与済み</string>
+    <string name="permissions_all_active">必要な権限はすべて有効です</string>
+    <string name="perm_title_usage_access">使用状況アクセス</string>
+    <string name="perm_title_accessibility">ユーザー補助</string>
+    <string name="perm_title_battery">バッテリー</string>
+    <string name="perm_title_notifications">通知</string>
+    <string name="perm_title_exact_alarm">正確なアラーム</string>
+    <string name="perm_status_starting">開始中</string>
+    <string name="perm_status_disconnected">未接続</string>
+    <string name="perm_status_error">エラー</string>
+    <string name="selected_apps_tab_label">選択したアプリ</string>
+    <string name="select_protected_apps_count">保護するアプリを選択 (%1$d)</string>
+
+    <plurals name="protected_apps_plural">
+        <item quantity="other">%1$d 件の保護アプリ</item>
+    </plurals>
+    <plurals name="apps_count_badge">
+        <item quantity="other">%1$d</item>
+    </plurals>
     <string name="permissions_details_label">権限</string>
     <string name="protected_apps_mode_label">選択されたアプリモード</string>
 
@@ -45,7 +64,7 @@
     <string name="app_wise_mode">アプリ単位</string>
     <string name="system_wide_mode">システム全体</string>
     <string name="mode_description_appwise">選択したアプリのみを保護します。</string>
-    <string name="mode_description_systemwide">フォアグラウンドとシステムを保護します。ロック画面は引き続き使用可能です。</string>
+    <string name="mode_description_systemwide">フォアグラウンド、システムUI、およびロック画面（画面点灯時）を保護します。消灯・AOD時は無効です。</string>
     <string name="systemwide_active_note">システムモードが有効になっています。アプリリストは無視されます。</string>
     <string name="search_apps">アプリを検索</string>
     <string name="search_apps_hint">アプリ名またはパッケージで検索</string>

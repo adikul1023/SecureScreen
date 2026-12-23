@@ -186,13 +186,9 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun setupToolbar() {
-        binding.topAppBar.setNavigationOnClickListener {
+        binding.backButton.setOnClickListener {
             finish()
         }
-        binding.topAppBar.post {
-            binding.topAppBar.setContentInsetStartWithNavigation(0)
-        }
-        binding.topAppBar.subtitle = getString(R.string.about_description)
     }
 
     private fun setupListeners() {
@@ -308,6 +304,16 @@ class SettingsActivity : AppCompatActivity() {
                 if (granted) R.color.status_active else R.color.status_inactive
             )
         )
+        binding.overlayPermissionBadge.setCardBackgroundColor(
+            ContextCompat.getColor(
+                this,
+                if (granted) R.color.perm_card_granted_bg else R.color.surface_container_high
+            )
+        )
+        binding.overlayPermissionBadge.strokeColor = ContextCompat.getColor(
+            this,
+            if (granted) R.color.perm_card_granted_stroke else R.color.surface_border
+        )
         binding.grantOverlayPermissionButton.visibility = if (granted) View.GONE else View.VISIBLE
     }
 
@@ -347,6 +353,16 @@ class SettingsActivity : AppCompatActivity() {
                 this,
                 if (granted) R.color.status_active else R.color.text_secondary
             )
+        )
+        binding.autoReenableStatusBadge.setCardBackgroundColor(
+            ContextCompat.getColor(
+                this,
+                if (granted) R.color.perm_card_granted_bg else R.color.surface_container_high
+            )
+        )
+        binding.autoReenableStatusBadge.strokeColor = ContextCompat.getColor(
+            this,
+            if (granted) R.color.perm_card_granted_stroke else R.color.surface_border
         )
     }
 

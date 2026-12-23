@@ -10,12 +10,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.annotation.ColorRes
+import androidx.annotation.DrawableRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import com.google.android.material.chip.Chip
+import androidx.transition.TransitionManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.securescreen.app.R
 import com.securescreen.app.data.AppRepository
@@ -24,6 +27,7 @@ import com.securescreen.app.data.PermissionUtils
 import com.securescreen.app.data.UpdateNotificationManager
 import com.securescreen.app.data.log.ProcessDiagnosticsTracker
 import com.securescreen.app.databinding.ActivityMainBinding
+import com.securescreen.app.databinding.ViewPermissionGridCardBinding
 import com.securescreen.app.service.AccessibilityStatus
 import com.securescreen.app.service.ForegroundService
 import com.securescreen.app.service.ProtectionHealthSnapshot
@@ -82,7 +86,6 @@ class MainActivity : AppCompatActivity() {
         ProcessDiagnosticsTracker.collectAndLogHistoricalProcessExits(this)
         UpdateNotificationManager.check(this)
         maybeShowFirstRunBatteryPrompt()
-        binding.topAppBar.inflateMenu(R.menu.menu_main)
         setupTopBar()
         setupClicks()
         setupModeSelector()
@@ -121,14 +124,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupTopBar() {
-        binding.topAppBar.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                R.id.action_settings -> {
-                    startActivity(Intent(this, SettingsActivity::class.java))
-                    true
-                }
-                else -> false
-            }
+        binding.settingsButton.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
         }
     }
 
@@ -144,16 +141,38 @@ class MainActivity : AppCompatActivity() {
         binding.manageProtectedAppsButton.setOnClickListener {
             startActivity(Intent(this, ProtectedAppsActivity::class.java))
         }
+
+        binding.usageAccessCard.root.setOnClickListener {
+            openSettingsIntent(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        }
+        binding.accessibilityCard.root.setOnClickListener {
+            openSettingsIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        binding.batteryOptimizationCard.root.setOnClickListener {
+            openBatteryPermissionFlow()
+        }
+        binding.notificationCard.root.setOnClickListener {
+            openNotificationPermissionFlow()
+        }
+        binding.exactAlarmCard.root.setOnClickListener {
+            openExactAlarmPermissionFlow()
+        }
     }
 
     private fun setupModeSelector() {
-        binding.protectionModeGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
-
-            val systemWide = checkedId == R.id.systemWideModeButton
-            repository.setAggressiveModeEnabled(systemWide)
-            refreshDashboard()
+        binding.appWiseModeButton.setOnClickListener {
+            setProtectionMode(systemWide = false)
         }
+        binding.systemWideModeButton.setOnClickListener {
+            setProtectionMode(systemWide = true)
+        }
+    }
+
+    private fun setProtectionMode(systemWide: Boolean) {
+        if (repository.isAggressiveModeEnabled() == systemWide) return
+        TransitionManager.beginDelayedTransition(binding.modeCard)
+        repository.setAggressiveModeEnabled(systemWide)
+        refreshDashboard()
     }
 
     private fun observeViewModel() {
@@ -177,10 +196,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncModeSelector() {
         val systemWide = repository.isAggressiveModeEnabled()
-        val buttonId = if (systemWide) R.id.systemWideModeButton else R.id.appWiseModeButton
-        if (binding.protectionModeGroup.checkedButtonId != buttonId) {
-            binding.protectionModeGroup.check(buttonId)
-        }
+        val selectedBg = ContextCompat.getColor(this, R.color.mode_selected_bg)
+        val selectedStroke = ContextCompat.getColor(this, R.color.mode_selected_stroke)
+        val transparent = ContextCompat.getColor(this, android.R.color.transparent)
+        val primaryText = ContextCompat.getColor(this, R.color.text_primary)
+        val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
+
+        binding.appWiseModeButton.setCardBackgroundColor(if (!systemWide) selectedBg else transparent)
+        binding.appWiseModeButton.strokeColor = if (!systemWide) selectedStroke else transparent
+        binding.appWiseModeText.setTextColor(if (!systemWide) primaryText else secondaryText)
+
+        binding.systemWideModeButton.setCardBackgroundColor(if (systemWide) selectedBg else transparent)
+        binding.systemWideModeButton.strokeColor = if (systemWide) selectedStroke else transparent
+        binding.systemWideModeText.setTextColor(if (systemWide) primaryText else secondaryText)
     }
 
     private fun renderStatus(enabled: Boolean) {
@@ -217,6 +245,15 @@ class MainActivity : AppCompatActivity() {
                 Triple(R.string.status_inactive, R.color.status_inactive, "○")
         }
 
+        val (chipBgRes, chipStrokeRes) = when (runtimeState) {
+            ProtectionRuntimeState.ACTIVE -> R.color.perm_card_granted_bg to R.color.perm_card_granted_stroke
+            ProtectionRuntimeState.PAUSED_ACCESSIBILITY,
+            ProtectionRuntimeState.PAUSED_PERMISSIONS,
+            ProtectionRuntimeState.RECOVERING -> R.color.perm_card_warning_bg to R.color.perm_card_warning_stroke
+            ProtectionRuntimeState.ERROR -> R.color.perm_card_error_bg to R.color.perm_card_error_stroke
+            ProtectionRuntimeState.INACTIVE -> R.color.surface_container to R.color.surface_border
+        }
+
         val modeTitleRes = if (repository.isAggressiveModeEnabled()) {
             R.string.systemwide_mode_title
         } else {
@@ -224,16 +261,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.statusValue.setTextColor(ContextCompat.getColor(this, statusColor))
+        binding.statusChipCard.setCardBackgroundColor(ContextCompat.getColor(this, chipBgRes))
+        binding.statusChipCard.strokeColor = ContextCompat.getColor(this, chipStrokeRes)
         binding.currentModeValue.text = getString(modeTitleRes)
-        binding.protectedAppsSummary.text = getString(
-            R.string.protected_apps_summary,
-            protectedPackages.size
-        )
+        val count = protectedPackages.size
+        binding.protectedAppsSummary.text = if (repository.isAggressiveModeEnabled()) {
+            getString(R.string.systemwide_active_note)
+        } else {
+            resources.getQuantityString(R.plurals.protected_apps_plural, count, count)
+        }
         binding.enableProtectionButton.text = if (enabled) {
             getString(R.string.disable_protection)
         } else {
             getString(R.string.enable_protection)
         }
+        binding.enableProtectionButton.setIconResource(
+            if (enabled) R.drawable.ic_pause_circle_24 else R.drawable.ic_security
+        )
 
         binding.statusValue.text = buildString {
             append(statusSymbol)
@@ -260,24 +304,61 @@ class MainActivity : AppCompatActivity() {
             notificationGranted,
             exactAlarmAllowed
         ).count { it }
+        val allGranted = grantedCount == 5
 
         binding.permissionsSummaryText.text = getString(
-            R.string.permissions_granted_summary,
+            R.string.permissions_granted_compact,
             grantedCount,
             5
         )
+        binding.permissionsSummaryText.setTextColor(
+            ContextCompat.getColor(this, if (allGranted) R.color.status_active else R.color.warning_amber)
+        )
+        binding.permissionsSummaryBadge.setCardBackgroundColor(
+            ContextCompat.getColor(
+                this,
+                if (allGranted) R.color.perm_card_granted_bg else R.color.perm_card_warning_bg
+            )
+        )
+        binding.permissionsSummaryBadge.strokeColor = ContextCompat.getColor(
+            this,
+            if (allGranted) R.color.perm_card_granted_stroke else R.color.perm_card_warning_stroke
+        )
+        binding.permissionsSummaryIcon.setImageResource(
+            if (allGranted) R.drawable.ic_verified_badge_24 else R.drawable.ic_warning_24
+        )
+        binding.permissionsSummaryIcon.setColorFilter(
+            ContextCompat.getColor(this, if (allGranted) R.color.accent_green else R.color.warning_amber)
+        )
 
-        applyStatusChip(binding.usageAccessChip, "Usage Access", usageGranted)
-        applyStatusChip(binding.batteryOptimizationChip, "Battery", batteryIgnored)
-        applyAccessibilityChip(binding.accessibilityChip, accessibilityStatus)
-        applyStatusChip(binding.notificationChip, "Notifications", notificationGranted)
-        applyStatusChip(binding.exactAlarmChip, "Exact Alarm", exactAlarmAllowed)
+        applyPermissionCard(
+            card = binding.usageAccessCard,
+            iconRes = R.drawable.ic_perm_usage_access_24,
+            titleRes = R.string.perm_title_usage_access,
+            granted = usageGranted
+        )
+        applyAccessibilityCard(binding.accessibilityCard, accessibilityStatus)
+        applyPermissionCard(
+            card = binding.batteryOptimizationCard,
+            iconRes = R.drawable.ic_perm_battery_24,
+            titleRes = R.string.perm_title_battery,
+            granted = batteryIgnored
+        )
+        applyPermissionCard(
+            card = binding.notificationCard,
+            iconRes = R.drawable.ic_perm_notifications_24,
+            titleRes = R.string.perm_title_notifications,
+            granted = notificationGranted
+        )
+        applyPermissionCard(
+            card = binding.exactAlarmCard,
+            iconRes = R.drawable.ic_perm_alarm_24,
+            titleRes = R.string.perm_title_exact_alarm,
+            granted = exactAlarmAllowed
+        )
 
-        binding.managePermissionsButton.visibility = if (grantedCount < 5) {
-            android.view.View.VISIBLE
-        } else {
-            android.view.View.GONE
-        }
+        binding.allPermissionsActiveRow.visibility = if (allGranted) View.VISIBLE else View.GONE
+        binding.managePermissionsButton.visibility = if (allGranted) View.GONE else View.VISIBLE
     }
 
     private fun renderModeCard() {
@@ -292,45 +373,169 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderProtectedAppsCard() {
         val count = protectedPackages.size
-        binding.selectedCount.text = getString(R.string.selected_apps_summary, count)
-        binding.selectedAppsHint.text = if (repository.isAggressiveModeEnabled()) {
-            getString(R.string.systemwide_active_note)
+        binding.appWiseCountText.text = resources.getQuantityString(R.plurals.apps_count_badge, count, count)
+        binding.manageProtectedAppsText.text = getString(R.string.select_protected_apps_count, count)
+        binding.manageProtectedAppsButton.visibility = if (repository.isAggressiveModeEnabled()) {
+            View.GONE
         } else {
-            getString(R.string.manage_apps_description)
-        }
-
-        binding.selectedAppsCard.visibility = if (repository.isAggressiveModeEnabled()) {
-            android.view.View.GONE
-        } else {
-            android.view.View.VISIBLE
+            View.VISIBLE
         }
     }
 
-    private fun applyAccessibilityChip(chip: Chip, status: AccessibilityStatus) {
-        val (text, colorRes) = when (status) {
-            AccessibilityStatus.CONNECTED_HEALTHY -> "✓ Accessibility" to R.color.status_active
-            AccessibilityStatus.CONNECTED_INITIALIZING -> "Accessibility (Starting)" to R.color.warning_amber
-            AccessibilityStatus.ENABLED_DISCONNECTED -> "Accessibility (Disconnected)" to R.color.warning_amber
-            AccessibilityStatus.CONNECTED_ERROR -> "Accessibility (Error)" to R.color.error_red
-            AccessibilityStatus.DISABLED_IN_SETTINGS -> "Accessibility" to R.color.text_secondary
+    private fun applyAccessibilityCard(
+        card: ViewPermissionGridCardBinding,
+        status: AccessibilityStatus
+    ) {
+        val (statusTextRes, stateStyle) = when (status) {
+            AccessibilityStatus.CONNECTED_HEALTHY ->
+                R.string.permission_granted to PermissionCardVisual.GRANTED
+            AccessibilityStatus.CONNECTED_INITIALIZING ->
+                R.string.perm_status_starting to PermissionCardVisual.WARNING
+            AccessibilityStatus.ENABLED_DISCONNECTED ->
+                R.string.perm_status_disconnected to PermissionCardVisual.WARNING
+            AccessibilityStatus.CONNECTED_ERROR ->
+                R.string.perm_status_error to PermissionCardVisual.ERROR
+            AccessibilityStatus.DISABLED_IN_SETTINGS ->
+                R.string.permission_not_granted to PermissionCardVisual.MISSING
         }
-        chip.text = text
-        chip.isCheckable = false
-        chip.isClickable = false
-        chip.chipBackgroundColor = ContextCompat.getColorStateList(this, R.color.surface_container_high)
-        chip.setTextColor(ContextCompat.getColor(this, colorRes))
+        bindPermissionCard(
+            card = card,
+            iconRes = R.drawable.ic_perm_accessibility_24,
+            titleRes = R.string.perm_title_accessibility,
+            statusTextRes = statusTextRes,
+            visual = stateStyle
+        )
     }
 
-    private fun applyStatusChip(chip: Chip, label: String, isPositive: Boolean) {
-        val text = if (isPositive) "✓ $label" else label
-        val backgroundRes = R.color.surface_container_high
-        val textColor = if (isPositive) R.color.status_active else R.color.text_secondary
+    private fun applyPermissionCard(
+        card: ViewPermissionGridCardBinding,
+        @DrawableRes iconRes: Int,
+        titleRes: Int,
+        granted: Boolean
+    ) {
+        bindPermissionCard(
+            card = card,
+            iconRes = iconRes,
+            titleRes = titleRes,
+            statusTextRes = if (granted) R.string.permission_granted else R.string.permission_not_granted,
+            visual = if (granted) PermissionCardVisual.GRANTED else PermissionCardVisual.MISSING
+        )
+    }
 
-        chip.text = text
-        chip.isCheckable = false
-        chip.isClickable = false
-        chip.chipBackgroundColor = ContextCompat.getColorStateList(this, backgroundRes)
-        chip.setTextColor(ContextCompat.getColor(this, textColor))
+    private fun bindPermissionCard(
+        card: ViewPermissionGridCardBinding,
+        @DrawableRes iconRes: Int,
+        titleRes: Int,
+        statusTextRes: Int,
+        visual: PermissionCardVisual
+    ) {
+        card.permissionIcon.setImageResource(iconRes)
+        card.permissionTitle.setText(titleRes)
+        card.permissionStatusText.setText(statusTextRes)
+
+        card.root.setCardBackgroundColor(ContextCompat.getColor(this, visual.bgColorRes))
+        card.root.strokeColor = ContextCompat.getColor(this, visual.strokeColorRes)
+        card.permissionIcon.setColorFilter(ContextCompat.getColor(this, visual.iconTintRes))
+        card.permissionStatusIcon.setImageResource(visual.statusIconRes)
+        card.permissionStatusIcon.setColorFilter(ContextCompat.getColor(this, visual.statusTintRes))
+        card.permissionStatusText.setTextColor(ContextCompat.getColor(this, visual.statusTextColorRes))
+    }
+
+    private fun openSettingsIntent(intent: Intent) {
+        runCatching {
+            startActivity(intent)
+        }.onFailure {
+            Toast.makeText(this, R.string.unable_to_open_settings, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openBatteryPermissionFlow() {
+        val guidance = OemBatteryOptimizationHelper.getGuidance()
+        if (guidance.requiresExtraOemSteps) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(guidance.title)
+                .setMessage(guidance.instructions)
+                .setPositiveButton(R.string.battery_oem_dialog_positive) { _, _ ->
+                    if (!OemBatteryOptimizationHelper.openSettingsBestEffort(this)) {
+                        Toast.makeText(this, R.string.unable_to_open_settings, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNegativeButton(R.string.battery_oem_dialog_dismiss, null)
+                .show()
+            return
+        }
+        if (!OemBatteryOptimizationHelper.openSettingsBestEffort(this)) {
+            Toast.makeText(this, R.string.unable_to_open_settings, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openNotificationPermissionFlow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !PermissionUtils.hasNotificationPermission(this)
+        ) {
+            requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+        }
+        openSettingsIntent(intent)
+    }
+
+    private fun openExactAlarmPermissionFlow() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            Toast.makeText(this, R.string.exact_alarm_not_required, Toast.LENGTH_SHORT).show()
+            return
+        }
+        openSettingsIntent(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+    }
+
+    private enum class PermissionCardVisual(
+        @ColorRes val bgColorRes: Int,
+        @ColorRes val strokeColorRes: Int,
+        @ColorRes val iconTintRes: Int,
+        @DrawableRes val statusIconRes: Int,
+        @ColorRes val statusTintRes: Int,
+        @ColorRes val statusTextColorRes: Int
+    ) {
+        GRANTED(
+            bgColorRes = R.color.perm_card_granted_bg,
+            strokeColorRes = R.color.perm_card_granted_stroke,
+            iconTintRes = R.color.text_primary,
+            statusIconRes = R.drawable.ic_check_circle_16,
+            statusTintRes = R.color.status_active,
+            statusTextColorRes = R.color.text_secondary
+        ),
+        WARNING(
+            bgColorRes = R.color.perm_card_warning_bg,
+            strokeColorRes = R.color.perm_card_warning_stroke,
+            iconTintRes = R.color.warning_amber,
+            statusIconRes = R.drawable.ic_warning_24,
+            statusTintRes = R.color.warning_amber,
+            statusTextColorRes = R.color.warning_amber
+        ),
+        ERROR(
+            bgColorRes = R.color.perm_card_error_bg,
+            strokeColorRes = R.color.perm_card_error_stroke,
+            iconTintRes = R.color.error_red,
+            statusIconRes = R.drawable.ic_error_24,
+            statusTintRes = R.color.error_red,
+            statusTextColorRes = R.color.error_red
+        ),
+        MISSING(
+            bgColorRes = R.color.surface_container_high,
+            strokeColorRes = R.color.surface_border,
+            iconTintRes = R.color.text_secondary,
+            statusIconRes = R.drawable.ic_status_circle_outline_16,
+            statusTintRes = R.color.text_secondary,
+            statusTextColorRes = R.color.text_secondary
+        )
     }
 
     private fun handleProtectionToggle() {

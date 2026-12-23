@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +15,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
@@ -36,7 +38,9 @@ class SecureAccessibilityService : AccessibilityService() {
     private var fallbackDetector: ForegroundAppDetector? = null
     private var fallbackKeyguardManager: KeyguardManager? = null
     private var fallbackPowerManager: PowerManager? = null
+    private var fallbackDisplayManager: DisplayManager? = null
     private var fallbackInputMethodManager: InputMethodManager? = null
+    private var screenReceiverRegistered = false
     private var fallbackProtectedSessionActive = false
     private var fallbackExitCandidateSinceElapsedMs = 0L
     private var fallbackForceRecentsMaskUntilElapsedMs = 0L
@@ -54,6 +58,24 @@ class SecureAccessibilityService : AccessibilityService() {
             repository?.isUserStoppedService() != true
         ) {
             evaluateFallbackProtection("FALLBACK_FOLLOW_UP")
+        }
+    }
+
+    private val fallbackScreenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (ForegroundService.isRunning()) return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    hideSecureOverlay()
+                    hideWatermark()
+                    resetFallbackState()
+                }
+
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> {
+                    evaluateFallbackProtection("FALLBACK_${intent.action}")
+                }
+            }
         }
     }
 
@@ -103,6 +125,7 @@ class SecureAccessibilityService : AccessibilityService() {
             fallbackDetector = ForegroundAppDetector(applicationContext)
             fallbackKeyguardManager = getSystemService(KeyguardManager::class.java)
             fallbackPowerManager = getSystemService(PowerManager::class.java)
+            fallbackDisplayManager = getSystemService(DisplayManager::class.java)
             fallbackInputMethodManager = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             resetFallbackState()
 
@@ -118,6 +141,7 @@ class SecureAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
             )
             registerOverlayReceiver()
+            registerFallbackScreenReceiver()
             registerSettingsObserver()
         }
 
@@ -289,10 +313,22 @@ class SecureAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (fallbackPowerManager?.isInteractive == false || fallbackKeyguardManager?.isKeyguardLocked == true) {
+        val systemWideEnabled = repo.isAggressiveModeEnabled()
+        val displayState = fallbackDisplayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state
+        val isInteractiveAwake = ProtectionSessionEvaluator.isScreenInteractiveAwake(
+            isInteractive = fallbackPowerManager?.isInteractive == true,
+            displayState = displayState
+        )
+        val isKeyguardLocked = fallbackKeyguardManager?.isKeyguardLocked == true
+        if (ProtectionSessionEvaluator.shouldTearDownForScreenOrLockState(
+                fullSystemProtectionEnabled = systemWideEnabled,
+                isInteractiveAwake = isInteractiveAwake,
+                isKeyguardLocked = isKeyguardLocked
+            )
+        ) {
             hideSecureOverlay()
             hideWatermark()
-            fallbackCurrentSecureMode = null
+            resetFallbackState()
             return
         }
 
@@ -309,8 +345,11 @@ class SecureAccessibilityService : AccessibilityService() {
             currentForeground = currentForeground,
             protectedPackages = repo.getProtectedPackages(),
             servicePackageName = packageName,
-            fullSystemProtectionEnabled = repo.isAggressiveModeEnabled(),
-            shouldBypassSystemWideProtection = false,
+            fullSystemProtectionEnabled = systemWideEnabled,
+            shouldBypassSystemWideProtection = ProtectionSessionEvaluator.shouldBypassSystemWideProtection(
+                fullSystemProtectionEnabled = systemWideEnabled,
+                isInteractiveAwake = isInteractiveAwake
+            ),
             isImeForeground = isImePackageFallback(currentForeground),
             isRecentsDetected = detector.isRecentsVisible(currentForeground, currentClass),
             isLauncherPackage = detector.isLauncherPackage(currentForeground),
@@ -396,6 +435,7 @@ class SecureAccessibilityService : AccessibilityService() {
     private fun teardownOnDisconnect(source: String) {
         Log.i(TAG, "Tearing down accessibility service ($source)")
         unregisterSettingsObserver()
+        unregisterFallbackScreenReceiver()
         resetFallbackState()
         runCatching { secureOverlayManager?.cleanup() }
         runCatching { watermarkOverlayManager?.cleanup() }
@@ -460,6 +500,27 @@ class SecureAccessibilityService : AccessibilityService() {
         if (!receiverRegistered) return
         runCatching { unregisterReceiver(overlayCommandReceiver) }
         receiverRegistered = false
+    }
+
+    private fun registerFallbackScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(fallbackScreenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(fallbackScreenReceiver, filter)
+        }
+        screenReceiverRegistered = true
+    }
+
+    private fun unregisterFallbackScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        runCatching { unregisterReceiver(fallbackScreenReceiver) }
+        screenReceiverRegistered = false
     }
 
     private fun registerSettingsObserver() {

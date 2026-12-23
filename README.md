@@ -8,7 +8,7 @@ SecureScreen is a privacy-focused Kotlin Android app (Android 8.0+ / API 26–35
 ## Features
 
 ### Screen Protection
-- **App-wise & System-wide Modes:** Protect only selected installed apps, or switch to System-wide protection for foreground apps and System UI (while keeping the lock screen usable).
+- **App-wise & System-wide Modes:** Protect only selected installed apps, or switch to System-wide protection for foreground apps, System UI, and interactive lockscreen notifications (while keeping screen-off/AOD free of overlays and the lockscreen usable).
 - **Touch-Safe Trusted Overlay:** Uses an `AccessibilityService` (`TYPE_ACCESSIBILITY_OVERLAY`) with `FLAG_SECURE` so touches, system dialogs, and inline notification replies / keyboards keep working normally.
 - **Recents & Transition Masking:** Keeps protection active during app switches and Recents transitions while tearing down overlays immediately on launchers/Home.
 - **Quick Settings Tile & Persistent Notification:** Toggle protection directly from Quick Settings or notification actions (`Enable` / `Disable` / `Stop service`).

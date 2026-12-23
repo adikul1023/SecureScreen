@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">SecureScreen</string>
     <string name="app_description">Prevents screenshots and screen recording for selected apps.</string>
-    <string name="home_subtitle">Protect screenshots and screen recordings</string>
+    <string name="home_subtitle">Protect screenshots &amp; recordings</string>
     <string name="hero_status_label">Protection status</string>
     <string name="current_mode_label">Current mode</string>
     <string name="protection_mode_title">Protection mode</string>
@@ -43,6 +43,27 @@
     <string name="manage_apps_description">Open the dedicated app selector to add or remove protected apps.</string>
     <string name="permissions_summary">Permissions</string>
     <string name="permissions_granted_summary">%1$d/%2$d permissions granted</string>
+    <string name="permissions_granted_compact">%1$d/%2$d Granted</string>
+    <string name="permissions_all_active">All necessary permissions are active</string>
+    <string name="perm_title_usage_access">Usage Access</string>
+    <string name="perm_title_accessibility">Accessibility</string>
+    <string name="perm_title_battery">Battery</string>
+    <string name="perm_title_notifications">Notifications</string>
+    <string name="perm_title_exact_alarm">Exact Alarm</string>
+    <string name="perm_status_starting">Starting</string>
+    <string name="perm_status_disconnected">Disconnected</string>
+    <string name="perm_status_error">Error</string>
+    <string name="selected_apps_tab_label">Selected Apps</string>
+    <string name="select_protected_apps_count">Select Protected Apps (%1$d)</string>
+
+    <plurals name="protected_apps_plural">
+        <item quantity="one">%1$d protected app</item>
+        <item quantity="other">%1$d protected apps</item>
+    </plurals>
+    <plurals name="apps_count_badge">
+        <item quantity="one">%1$d app</item>
+        <item quantity="other">%1$d apps</item>
+    </plurals>
     <string name="permissions_details_label">Permissions</string>
     <string name="protected_apps_mode_label">Selected Apps Mode</string>
 
@@ -68,7 +89,7 @@
     <string name="app_wise_mode">App-wise</string>
     <string name="system_wide_mode">System-wide</string>
     <string name="mode_description_appwise">Protect only selected apps.</string>
-    <string name="mode_description_systemwide">Protect foreground apps and system UI. Lock screen remains usable.</string>
+    <string name="mode_description_systemwide">Protect foreground apps, system UI, and interactive lockscreen. Screen off and AOD stay unblocked.</string>
     <string name="systemwide_active_note">System-wide mode enabled. App list is ignored.</string>
     <string name="search_apps">Search apps</string>
     <string name="search_apps_hint">Search by app name or package</string>

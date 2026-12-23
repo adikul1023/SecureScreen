@@ -28,6 +28,26 @@
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            app:cardBackgroundColor="@color/perm_card_warning_bg"
+            app:cardCornerRadius="12dp"
+            app:cardElevation="0dp"
+            app:strokeColor="@color/perm_card_warning_stroke"
+            app:strokeWidth="1dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="9dp"
+                android:text="@string/auto_reenable_macrodroid_warning"
+                android:textColor="@color/warning_amber"
+                android:textSize="12sp" />
+        </com.google.android.material.card.MaterialCardView>
+
         <com.google.android.material.button.MaterialButtonToggleGroup
             android:id="@+id/methodToggleGroup"
             android:layout_width="match_parent"

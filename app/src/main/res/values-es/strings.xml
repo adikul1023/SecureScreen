@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">SecureScreen</string>
     <string name="app_description">Evita capturas de pantalla y grabaciones en aplicaciones seleccionadas.</string>
-    <string name="home_subtitle">Protege capturas y grabaciones de pantalla</string>
+    <string name="home_subtitle">Protege capturas y grabaciones</string>
     <string name="hero_status_label">Estado de protección</string>
     <string name="current_mode_label">Modo actual</string>
     <string name="protection_mode_title">Modo de protección</string>
@@ -24,6 +24,27 @@
     <string name="manage_apps_description">Abre el selector de aplicaciones para añadir o eliminar aplicaciones protegidas.</string>
     <string name="permissions_summary">Permisos</string>
     <string name="permissions_granted_summary">%1$d/%2$d permisos concedidos</string>
+    <string name="permissions_granted_compact">%1$d/%2$d Concedidos</string>
+    <string name="permissions_all_active">Todos los permisos necesarios están activos</string>
+    <string name="perm_title_usage_access">Acceso de uso</string>
+    <string name="perm_title_accessibility">Accesibilidad</string>
+    <string name="perm_title_battery">Batería</string>
+    <string name="perm_title_notifications">Notificaciones</string>
+    <string name="perm_title_exact_alarm">Alarma exacta</string>
+    <string name="perm_status_starting">Iniciando</string>
+    <string name="perm_status_disconnected">Desconectado</string>
+    <string name="perm_status_error">Error</string>
+    <string name="selected_apps_tab_label">Apps elegidas</string>
+    <string name="select_protected_apps_count">Seleccionar apps protegidas (%1$d)</string>
+
+    <plurals name="protected_apps_plural">
+        <item quantity="one">%1$d aplicación protegida</item>
+        <item quantity="other">%1$d aplicaciones protegidas</item>
+    </plurals>
+    <plurals name="apps_count_badge">
+        <item quantity="one">%1$d app</item>
+        <item quantity="other">%1$d apps</item>
+    </plurals>
     <string name="permissions_details_label">Permisos</string>
     <string name="protected_apps_mode_label">Modo de Apps Seleccionadas</string>
 
@@ -45,7 +66,7 @@
     <string name="app_wise_mode">Por aplicación</string>
     <string name="system_wide_mode">Todo el sistema</string>
     <string name="mode_description_appwise">Proteger solo las aplicaciones seleccionadas.</string>
-    <string name="mode_description_systemwide">Proteger el primer plano y el sistema. La pantalla de bloqueo sigue usable.</string>
+    <string name="mode_description_systemwide">Protege el primer plano, el sistema y la pantalla de bloqueo activa. Pantalla apagada y AOD quedan libres.</string>
     <string name="systemwide_active_note">Modo de sistema activado. La lista de aplicaciones se ignora.</string>
     <string name="search_apps">Buscar aplicaciones</string>
     <string name="search_apps_hint">Buscar por nombre o paquete</string>

@@ -114,6 +114,14 @@ class AppRepository(private val context: Context) {
         prefs.edit().putBoolean(KEY_AGGRESSIVE_MODE, enabled).apply()
     }
 
+    fun registerModeChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterModeChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
     fun isUserStoppedService(): Boolean = prefs.getBoolean(KEY_USER_STOPPED_SERVICE, false)
 
     fun setUserStoppedService(stopped: Boolean) {
@@ -157,7 +165,7 @@ class AppRepository(private val context: Context) {
         private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
         private const val KEY_WATERMARK_ENABLED = "watermark_enabled"
         private const val KEY_WATERMARK_OPACITY = "watermark_opacity"
-        private const val KEY_AGGRESSIVE_MODE = "aggressive_mode"
+        internal const val KEY_AGGRESSIVE_MODE = "aggressive_mode"
         private const val KEY_USER_STOPPED_SERVICE = "user_stopped_service"
         private const val KEY_AUTO_REENABLE_ACCESSIBILITY = "auto_reenable_accessibility"
         private const val KEY_ALERT_DEBOUNCE_SECONDS = "alert_debounce_seconds"

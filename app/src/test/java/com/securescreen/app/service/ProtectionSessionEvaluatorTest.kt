@@ -1023,4 +1023,128 @@ class ProtectionSessionEvaluatorTest {
         assertFalse(result.shouldTeardownImmediately)
         assertTrue(result.updatedState.protectedSessionActive)
     }
+
+    @Test
+    fun testIsScreenInteractiveAwakeBlocksScreenOffAndAlwaysOnDisplay() {
+        assertTrue(ProtectionSessionEvaluator.isScreenInteractiveAwake(isInteractive = true, displayState = 2))
+        assertTrue(ProtectionSessionEvaluator.isScreenInteractiveAwake(isInteractive = true, displayState = 0))
+        assertTrue(ProtectionSessionEvaluator.isScreenInteractiveAwake(isInteractive = true, displayState = null))
+
+        // Screen off (isInteractive=false or Display.STATE_OFF=1)
+        assertFalse(ProtectionSessionEvaluator.isScreenInteractiveAwake(isInteractive = false, displayState = 2))
+        assertFalse(ProtectionSessionEvaluator.isScreenInteractiveAwake(isInteractive = true, displayState = 1))
+
+        // Always-On Display (Display.STATE_DOZE=3, Display.STATE_DOZE_SUSPEND=4)
+        assertFalse(ProtectionSessionEvaluator.isScreenInteractiveAwake(isInteractive = true, displayState = 3))
+        assertFalse(ProtectionSessionEvaluator.isScreenInteractiveAwake(isInteractive = true, displayState = 4))
+    }
+
+    @Test
+    fun testLockscreenPolicyEnabledOnlyInSystemWideInteractiveState() {
+        // 1. Individual app mode + lockscreen -> MUST tear down (disabled)
+        assertTrue(
+            ProtectionSessionEvaluator.shouldTearDownForScreenOrLockState(
+                fullSystemProtectionEnabled = false,
+                isInteractiveAwake = true,
+                isKeyguardLocked = true
+            )
+        )
+
+        // 2. System-wide mode + interactive lockscreen -> MUST NOT tear down (enabled)
+        assertFalse(
+            ProtectionSessionEvaluator.shouldTearDownForScreenOrLockState(
+                fullSystemProtectionEnabled = true,
+                isInteractiveAwake = true,
+                isKeyguardLocked = true
+            )
+        )
+        assertFalse(
+            ProtectionSessionEvaluator.shouldBypassSystemWideProtection(
+                fullSystemProtectionEnabled = true,
+                isInteractiveAwake = true
+            )
+        )
+
+        // 3. System-wide mode + screen off / AOD -> MUST tear down / bypass
+        assertTrue(
+            ProtectionSessionEvaluator.shouldTearDownForScreenOrLockState(
+                fullSystemProtectionEnabled = true,
+                isInteractiveAwake = false,
+                isKeyguardLocked = true
+            )
+        )
+        assertTrue(
+            ProtectionSessionEvaluator.shouldBypassSystemWideProtection(
+                fullSystemProtectionEnabled = true,
+                isInteractiveAwake = false
+            )
+        )
+
+        // 4. Unlocked in either mode -> not torn down by screen/lock guard
+        assertFalse(
+            ProtectionSessionEvaluator.shouldTearDownForScreenOrLockState(
+                fullSystemProtectionEnabled = false,
+                isInteractiveAwake = true,
+                isKeyguardLocked = false
+            )
+        )
+        assertFalse(
+            ProtectionSessionEvaluator.shouldTearDownForScreenOrLockState(
+                fullSystemProtectionEnabled = true,
+                isInteractiveAwake = true,
+                isKeyguardLocked = false
+            )
+        )
+    }
+
+    @Test
+    fun testSystemWideLockscreenEvaluatesToTransparentWhenAwakeAndTearsDownWhenOff() {
+        val idleState = ProtectionSessionEvaluator.EvaluationState(
+            protectedSessionActive = false,
+            sessionExitCandidateSinceElapsedMs = 0L,
+            forceRecentsMaskUntilElapsedMs = 0L
+        )
+
+        val awakeLockedBypass = ProtectionSessionEvaluator.shouldBypassSystemWideProtection(
+            fullSystemProtectionEnabled = true,
+            isInteractiveAwake = true
+        )
+        val awakeLockedEval = ProtectionSessionEvaluator.evaluate(
+            nowElapsedMs = 50_000L,
+            currentForeground = "com.android.systemui",
+            protectedPackages = protectedPackages,
+            servicePackageName = servicePackage,
+            fullSystemProtectionEnabled = true,
+            shouldBypassSystemWideProtection = awakeLockedBypass,
+            isImeForeground = false,
+            isRecentsDetected = false,
+            isLauncherPackage = false,
+            isSystemUiPackage = true,
+            currentState = idleState,
+            currentSecureMode = null
+        )
+        assertEquals(SecureOverlayManager.Mode.TRANSPARENT, awakeLockedEval.targetMode)
+        assertFalse(awakeLockedEval.shouldTeardownImmediately)
+
+        val offBypass = ProtectionSessionEvaluator.shouldBypassSystemWideProtection(
+            fullSystemProtectionEnabled = true,
+            isInteractiveAwake = false
+        )
+        val offEval = ProtectionSessionEvaluator.evaluate(
+            nowElapsedMs = 55_000L,
+            currentForeground = "com.android.systemui",
+            protectedPackages = protectedPackages,
+            servicePackageName = servicePackage,
+            fullSystemProtectionEnabled = true,
+            shouldBypassSystemWideProtection = offBypass,
+            isImeForeground = false,
+            isRecentsDetected = false,
+            isLauncherPackage = false,
+            isSystemUiPackage = true,
+            currentState = awakeLockedEval.updatedState,
+            currentSecureMode = SecureOverlayManager.Mode.TRANSPARENT
+        )
+        assertNull(offEval.targetMode)
+        assertTrue(offEval.shouldTeardownImmediately)
+    }
 }
