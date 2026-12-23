@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: README & Known Limitations
+    url: https://github.com/adikul1023/SecureScreen#readme
+    about: Review required setup, OEM battery guides, and known limitations before opening an issue.
+  - name: Latest Releases
+    url: https://github.com/adikul1023/SecureScreen/releases
+    about: Check the latest SecureScreen release notes and APKs.

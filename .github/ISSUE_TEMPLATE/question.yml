@@ -1,0 +1,28 @@
+name: Question / Setup Help
+description: Ask a question about configuring SecureScreen, permissions, OEM battery settings, or Shizuku.
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: SecureScreen Version
+      placeholder: "1.3.4"
+    validations:
+      required: false
+
+  - type: input
+    id: device
+    attributes:
+      label: Device Model & Android Version
+      placeholder: "Samsung Galaxy S23 FE / Android 16"
+    validations:
+      required: false
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Your Question
+      description: Describe what you are trying to do and what you have already tried.
+    validations:
+      required: true

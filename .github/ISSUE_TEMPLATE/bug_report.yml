@@ -1,0 +1,133 @@
+name: Bug Report
+description: Report a bug, crash, overlay issue, or OEM compatibility problem in SecureScreen.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug!
+        Please provide enough information to help reproduce and diagnose it.
+
+  - type: input
+    id: version
+    attributes:
+      label: SecureScreen Version
+      description: Which version are you using? (Check Settings -> About)
+      placeholder: "1.3.4"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_source
+    attributes:
+      label: Install Source
+      options:
+        - F-Droid
+        - GitHub Releases APK
+        - Built from source
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device Model
+      placeholder: "Samsung Galaxy S23 FE"
+    validations:
+      required: true
+
+  - type: input
+    id: android
+    attributes:
+      label: Android Version / ROM
+      placeholder: "Android 16 / One UI 8"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: protection
+    attributes:
+      label: Protection Mode
+      options:
+        - App-wise (Selected Apps)
+        - System-wide Protection
+        - Both
+        - Not applicable
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: active_setup
+    attributes:
+      label: Active Setup & Permissions (check all that apply)
+      options:
+        - label: Accessibility Service enabled and healthy
+        - label: Usage Access permission granted
+        - label: Battery optimization set to Unrestricted / Never sleeping
+        - label: Auto re-enable Accessibility enabled (via ADB / Shizuku / Shevery)
+        - label: Using MacroDroid or another automation app
+        - label: Watermark overlay enabled
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How frequently does this happen?
+      options:
+        - Every time
+        - Sometimes
+        - Only once
+        - Cannot reproduce consistently
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the Bug
+      description: What happened? If an app or system UI element failed (e.g., lockscreen, keyboard, split-screen, installer button), please mention it.
+      placeholder: Describe the unexpected behaviour.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open SecureScreen.
+        2. Enable protection.
+        3. Open the affected app or screen.
+        4. Observe the issue.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostic Report / Logs / Screenshots
+      description: >
+        Go to Settings -> Share Diagnostic Report (or Security Event Log -> Export Diagnostic Report) and paste the redacted report here, along with screenshots or Logcat if helpful. Remove any personal details before sharing.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmation
+    attributes:
+      label: Confirmation
+      options:
+        - label: I have checked that this issue has not already been reported.
+          required: true
+        - label: I have checked the Known Limitations section in the README.
+          required: true
+        - label: I am using an official SecureScreen release (or clearly specified self-built above).
+          required: true
